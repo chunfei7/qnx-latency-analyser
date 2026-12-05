@@ -104,7 +104,11 @@ def describe(m: Model, g: dict) -> dict:
                 "condition variable": "Raise the signalling thread's priority, or use a mutex-based handoff.",
             }.get(mech, ""),
             occurrences=[{"at_ms": tr.rel_ms(f.start), "waited_us": tr.us(f.end - f.start),
-                          "inversion_us": tr.us(f.detail["inversion_cycles"])} for f in fs])
+                          "inversion_us": tr.us(f.detail["inversion_cycles"]),
+                          "main_culprit_us": tr.us(f.detail["culprits"].get(g["culprit"], 0)),
+                          "other_culprits": {tr.label(k): round(tr.us(cyc), 1)
+                                             for k, cyc in f.detail["culprits"].items()
+                                             if k != g["culprit"]}} for f in fs])
     elif g["kind"] == "same_priority_starvation":
         lost = [tr.us(f.detail["same_priority_cycles"]) for f in fs]
         out.update(
@@ -117,7 +121,9 @@ def describe(m: Model, g: dict) -> dict:
             fix="Run %s at a lower priority than %s, or make it yield (sched_yield) or use "
                 "SCHED_RR so it gives up the CPU every timeslice." % (c, v),
             occurrences=[{"at_ms": tr.rel_ms(f.start), "ready_us": tr.us(f.end - f.start),
-                          "starved_us": l} for f, l in zip(fs, lost)])
+                          "starved_us": l,
+                          "main_culprit_us": tr.us(f.detail["culprits"].get(g["culprit"], 0))}
+                         for f, l in zip(fs, lost)])
     else:  # deadline_miss
         cause = f0.detail["cause"]
         late = [f.detail["response_us"] - f.detail["deadline_us"] for f in fs]

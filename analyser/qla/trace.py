@@ -21,11 +21,12 @@ C_PROCESS, C_THREAD, C_USER, C_COMM = 9, 10, 12, 14
 PROCCREATE_NAME, PROCDESTROY, PROCTHREAD_NAME = 1 << 2, 1 << 1, 1 << 4
 
 # Thread states (<sys/states.h>); a thread-class event means "entered this state"
+# QNX 8.0 numbering, from <sys/states.h>
 STATE_NAMES = {
     0: "DEAD", 1: "RUNNING", 2: "READY", 3: "STOPPED", 4: "SEND", 5: "RECEIVE",
-    6: "REPLY", 7: "STACK", 8: "WAITTHREAD", 9: "WAITPAGE", 10: "SIGSUSPEND",
+    6: "REPLY", 7: "MQ_SEND", 8: "MQ_RECEIVE", 9: "WAITPAGE", 10: "SIGSUSPEND",
     11: "SIGWAITINFO", 12: "NANOSLEEP", 13: "MUTEX", 14: "CONDVAR", 15: "JOIN",
-    16: "INTR", 17: "SEM", 18: "WAITCTX", 19: "NET_SEND", 20: "NET_REPLY",
+    16: "INTR", 17: "SEM", 18: "WAITCTX", 19: "RWLOCK_READ", 20: "RWLOCK_WRITE",
     21: "BARRIER", 22: "PIPE", 24: "CREATE", 25: "DESTROY", 26: "MUON_MUTEX",
     27: "TRACEBUFFER", 28: "INTR_ATTACH_EV", 29: "TIMER_DELEGATE", 30: "SEND_NOTIFY",
 }

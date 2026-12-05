@@ -73,8 +73,8 @@ def grade(trace_path: str, spec: dict) -> dict:
             if exp["kind"] == "priority_inversion":
                 errs = [abs(o["waited_us"] - w) for o, w in zip(occ, gt["waits_us"])]
                 row["wait_err_us_max"] = max(errs) if errs else None
-                row["inversion_us"] = [round(o["inversion_us"]) for o in occ]
-                row["inversion_ok"] = all(exp["culprit_cpu_us"] <= o["inversion_us"] <= o["waited_us"]
+                row["inversion_us"] = [round(o["main_culprit_us"]) for o in occ]
+                row["inversion_ok"] = all(exp["culprit_cpu_us"] <= o["main_culprit_us"] <= o["waited_us"]
                                           for o in occ)
             if exp["kind"] == "deadline_miss":
                 errs = [abs(o["response_us"] - o["reported_us"]) for o in occ]
@@ -108,7 +108,7 @@ def markdown(results: list[dict]) -> str:
             if "wait_err_us_max" in row and row["wait_err_us_max"] is not None:
                 timing.append("wait within %.0f us of self-measured" % row["wait_err_us_max"])
             if "inversion_us" in row:
-                timing.append("inversion %s us (planted 15000 us of CPU)" % row["inversion_us"])
+                timing.append("culprit's share %s us (planted 15000 us of CPU)" % row["inversion_us"])
             if "response_err_us_max" in row and row["response_err_us_max"] is not None:
                 timing.append("response within %.0f us of self-measured; same jobs: %s"
                               % (row["response_err_us_max"], "yes" if row.get("jobs_ok") else "NO"))

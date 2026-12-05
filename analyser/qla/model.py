@@ -30,6 +30,7 @@ from .trace import RUNNING, READY, STATE_NAMES, Trace
 # blame everything that thread ever waited for.
 DEPENDENCY_STATES = {
     4: "SEND", 6: "REPLY", 13: "MUTEX", 14: "CONDVAR", 17: "SEM",
+    19: "RWLOCK_READ", 20: "RWLOCK_WRITE", 7: "MQ_SEND",
     21: "BARRIER", 26: "MUON_MUTEX", 9: "WAITPAGE",
 }
 PROCNTO_PID = 1

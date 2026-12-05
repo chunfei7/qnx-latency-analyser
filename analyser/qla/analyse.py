@@ -49,6 +49,7 @@ class Piece:
     culprit_prio: int | None = None
     cpu: int | None = None
     category: str = ""
+    handoff: bool = False          # READY just after being woken; culprit is the waker
 
     @property
     def dur(self) -> int:
@@ -65,6 +66,7 @@ def explain(m: Model, key, a: int, b: int, depth: int = 0, path: tuple = ()) -> 
         out.append(Piece(a, min(first, b), "waiting", key, depth, None, "UNKNOWN", path))
         a = min(first, b)
     chain = {k for k, _ in path} | {key}
+    last_waker = None
     for iv, s, e in tl.slice(a, b):
         if iv.state == RUNNING:
             out.append(Piece(s, e, "running", key, depth, iv.prio, "RUNNING", path, cpu=iv.cpu))
@@ -77,7 +79,8 @@ def explain(m: Model, key, a: int, b: int, depth: int = 0, path: tuple = ()) -> 
                 if ss > covered:
                     out.append(Piece(covered, ss, "waiting", key, depth, iv.prio, "READY", path, cpu=cpu))
                 out.append(Piece(ss, se, "preempted", key, depth, iv.prio, "READY", path,
-                                 culprit=sp.key, culprit_prio=sp.prio, cpu=cpu))
+                                 culprit=sp.key, culprit_prio=sp.prio, cpu=cpu,
+                                 handoff=(sp.key == last_waker)))
                 covered = se
             if covered < e:
                 out.append(Piece(covered, e, "waiting", key, depth, iv.prio, "READY", path, cpu=cpu))
@@ -87,6 +90,8 @@ def explain(m: Model, key, a: int, b: int, depth: int = 0, path: tuple = ()) -> 
                                path + ((key, iv.state_name),)))
         else:
             out.append(Piece(s, e, "waiting", key, depth, iv.prio, iv.state_name, path))
+        if iv.state != READY:
+            last_waker = iv.waker
     return out
 
 
@@ -96,8 +101,10 @@ def classify(m: Model, pieces: list[Piece], victim_prio: int | None) -> None:
             p.category = "own_execution" if p.depth == 0 else "dependency_work"
         elif p.kind == "preempted":
             in_chain = p.culprit in {k for k, _ in p.path} or p.culprit == p.thread
-            if m.is_idle(p.culprit):
-                p.category = "scheduling"           # CPU idle: dispatch latency
+            if m.is_idle(p.culprit) or p.handoff:
+                # The CPU was idle, or the thread that just woke us was still
+                # finishing its kernel call: dispatch latency, nobody's fault.
+                p.category = "scheduling"
             elif in_chain:
                 p.category = "dependency_work"
             elif victim_prio is None or p.culprit_prio is None:
