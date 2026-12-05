@@ -1,4 +1,6 @@
 {"workload": "w3_same_prio_hog",
  "planted": "batch (SCHED_FIFO prio 20) runs 25 ms bursts at the same priority as sensor (prio 20, 5 ms period), 5 bursts",
- "expect": [{"kind": "same_priority_starvation", "victim": "sensor", "culprit": "batch", "count": 5},
-            {"kind": "deadline_miss", "victim": "sensor", "cause": "same_priority", "culprit": "batch", "count": "ground_truth"}]}
+ "expect": [{"kind": "same_priority_starvation", "victim": "sensor", "culprit": "batch", "count": "inject"},
+            {"kind": "deadline_miss", "victim": "sensor", "cause": "same_priority", "culprit": "batch",
+             "count": "measured", "planted_jobs": "overlap_inject", "window_us": 25000}],
+ "notes": "Planted misses are the jobs the program measured as late whose window overlaps one of batch's 25 ms bursts (batch marks each burst with an INJECT event)."}

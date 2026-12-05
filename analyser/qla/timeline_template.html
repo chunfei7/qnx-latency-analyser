@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ latency timeline</title>
+<style>
+:root {
+  --paper: #EDF0F3;
+  --sheet: #F9FAFB;
+  --ink: #1B2733;
+  --ink-2: #4D5967;
+  --rule: #D3DAE1;
+  --run: #24508F;
+  --ready: #D99A00;
+  --wait: #56616F;
+  --idle: #AEB7C1;
+  --inversion: #C3361F;
+  --focus: #0F6FDE;
+  --font: Bahnschrift, "DIN Alternate", "DIN 2014", Barlow, "Roboto Condensed", "Arial Narrow", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: var(--font); color: var(--ink); background: var(--paper);
+  font-size: 14px; line-height: 1.4; font-variant-numeric: tabular-nums;
+  display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+}
+header {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 24px;
+  padding: 12px 20px 10px; border-bottom: 1px solid var(--rule);
+}
+header h1 { font-size: 21px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+header .facts { color: var(--ink-2); display: flex; gap: 18px; }
+header .tools { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+button {
+  font: inherit; color: var(--ink); background: var(--sheet); border: 1px solid var(--rule);
+  border-radius: 3px; padding: 3px 10px; cursor: pointer;
+}
+button:hover { border-color: var(--ink-2); }
+button:focus-visible, .occ:focus-visible, .finding-head:focus-visible, canvas:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 1px;
+}
+.hint { color: var(--ink-2); font-size: 12.5px; }
+main { display: grid; grid-template-columns: minmax(280px, 360px) 1fr; min-height: 0; }
+aside { border-right: 1px solid var(--rule); overflow-y: auto; padding: 14px 16px 40px; }
+aside h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
+.empty { color: var(--ink-2); max-width: 32ch; }
+.finding { border-left: 3px solid var(--k, var(--ink-2)); padding: 2px 0 10px 12px; margin-bottom: 18px; }
+.finding-head {
+  display: block; width: 100%; text-align: left; border: 0; background: none; padding: 0;
+  font-size: 16px; font-weight: 600; line-height: 1.25;
+}
+.finding-head:hover { color: var(--focus); }
+.who { margin: 4px 0 2px; }
+.lost { color: var(--ink-2); margin: 0 0 6px; }
+.chain { font-size: 13px; color: var(--ink-2); margin: 0 0 6px; overflow-wrap: anywhere; }
+.occs { display: flex; flex-wrap: wrap; gap: 4px; }
+.occ {
+  font-size: 12.5px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--rule);
+  background: var(--sheet); cursor: pointer;
+}
+.occ[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+.more { display: none; margin-top: 10px; }
+.finding.open .more { display: block; }
+.more p { margin: 0 0 8px; max-width: 60ch; }
+.more b { font-weight: 600; }
+.breakdown { margin: 10px 0 4px; }
+.bar { display: flex; height: 12px; border-radius: 2px; overflow: hidden; background: var(--rule); }
+.bar span { display: block; height: 100%; }
+.legend { display: grid; grid-template-columns: 12px 1fr auto; gap: 2px 8px; margin-top: 6px; font-size: 13px; align-items: center; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.legend .v { text-align: right; color: var(--ink-2); }
+.view { display: grid; grid-template-rows: auto auto 1fr; min-width: 0; min-height: 0; background: var(--sheet); }
+.rowbar { display: flex; gap: 12px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--rule); background: var(--paper); min-height: 34px; }
+#top { display: block; width: 100%; border-bottom: 1px solid var(--rule); cursor: grab; }
+#scroll { overflow-y: auto; overflow-x: hidden; min-height: 0; position: relative; }
+#rows { display: block; width: 100%; cursor: grab; }
+canvas.dragging { cursor: grabbing; }
+#tip {
+  position: fixed; pointer-events: none; background: var(--ink); color: #fff; font-size: 12.5px;
+  padding: 5px 8px; border-radius: 3px; max-width: 320px; display: none; z-index: 5; line-height: 1.35;
+}
+.key { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+.key span { display: inline-flex; align-items: center; gap: 5px; }
+.sw { width: 16px; height: 10px; display: inline-block; }
+@media (max-width: 760px) {
+  body { overflow: auto; }
+  main { grid-template-columns: 1fr; }
+  aside { border-right: 0; border-bottom: 1px solid var(--rule); max-height: 45vh; }
+  .view { height: 70vh; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="facts" id="facts"></div>
+  <div class="tools">
+    <button id="zin" title="Zoom in (W)">Zoom in</button>
+    <button id="zout" title="Zoom out (S)">Zoom out</button>
+    <button id="fit" title="Show the whole trace (0)">Whole trace</button>
+  </div>
+</header>
+<main>
+  <aside id="side" aria-label="Latency problems found"></aside>
+  <section class="view" aria-label="Timeline">
+    <div class="rowbar">
+      <div class="key" id="key"></div>
+      <button id="allrows" style="margin-left:auto; display:none"></button>
+    </div>
+    <canvas id="top" tabindex="0" aria-label="Time ruler, delay explanation and CPU lanes"></canvas>
+    <div id="scroll"><canvas id="rows" tabindex="0" aria-label="Thread states over time"></canvas></div>
+  </section>
+</main>
+<div id="tip" role="tooltip"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = {
+  run: css("--run"), ready: css("--ready"), wait: css("--wait"), idle: css("--idle"),
+  ink: css("--ink"), ink2: css("--ink-2"), rule: css("--rule"), sheet: css("--sheet"), focus: css("--focus"),
+};
+const CAT = {
+  own_execution:      ["its own work", "#24508F"],
+  dependency_work:    ["work it was waiting for", "#7FA3D1"],
+  priority_inversion: ["a less important thread (inversion)", "#C3361F"],
+  same_priority:      ["an equally important thread", "#B86E00"],
+  higher_priority:    ["more important threads", "#8D99A6"],
+  lower_priority:     ["a less important thread on another CPU", "#7B5EA7"],
+  blocked:            ["waiting on something else", "#B9C2CC"],
+  sleeping:           ["a late wake-up", "#D5DBE1"],
+  scheduling:         ["scheduler dispatch", "#E2C98A"],
+  other:              ["other", "#BBBBBB"],
+};
+const KIND_COLOR = { priority_inversion: CAT.priority_inversion[1], same_priority_starvation: CAT.same_priority[1] };
+const DEP = new Set(D.dependency), RUNNING = D.running, READY = D.ready;
+const G = 190, ROW = 24, RULER = 28, STRIP = 22, LANE = 22;
+const T = D.threads, N = T.length;
+
+// ---------- helpers ----------
+function fmt(us) {
+  const a = Math.abs(us);
+  if (a >= 1e6) return (us / 1e6).toFixed(3) + " s";
+  if (a >= 1e3) return (us / 1e3).toFixed(a >= 1e5 ? 1 : 2) + " ms";
+  return us.toFixed(a >= 10 ? 0 : 1) + " µs";
+}
+const label = i => i < 0 ? "an unknown thread" : T[i].name;
+const full = i => i < 0 ? "unknown" : T[i].proc + "/" + T[i].name;
+const stateName = s => D.states[s] || ("state " + s);
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c])); }
+function lowerBound(flat, stride, t) {      // first record whose end > t (records sorted by start)
+  let lo = 0, hi = flat.length / stride;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (flat[m * stride + 1] <= t) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+// ---------- state ----------
+let v0 = 0, v1 = D.duration;          // visible window, microseconds since trace start
+let sel = null;                       // {f, o}
+let onlyInvolved = true;
+let rowsShown = [];
+
+function involvedRows() {
+  if (!sel) return null;
+  const o = D.findings[sel.f].occurrences[sel.o];
+  const order = [];
+  const add = i => { if (i >= 0 && !order.includes(i)) order.push(i); };
+  o.chain.forEach(add);
+  o.pieces.forEach(p => { add(p[2]); });
+  const blame = {};
+  o.pieces.forEach(p => { if (p[4] >= 0) blame[p[4]] = (blame[p[4]] || 0) + (p[1] - p[0]); });
+  Object.keys(blame).map(Number).sort((a, b) => blame[b] - blame[a]).forEach(add);
+  return order;
+}
+function computeRows() {
+  const inv = involvedRows();
+  rowsShown = (inv && onlyInvolved) ? inv : [...Array(N).keys()];
+  const b = document.getElementById("allrows");
+  if (inv) {
+    b.style.display = "";
+    b.textContent = onlyInvolved ? "Show all " + N + " threads" : "Show only the " + inv.length + " threads involved";
+  } else b.style.display = "none";
+}
+
+// ---------- canvases ----------
+const topCv = document.getElementById("top"), rows = document.getElementById("rows");
+const scroller = document.getElementById("scroll");
+const tctx = topCv.getContext("2d"), rctx = rows.getContext("2d");
+let W = 800;
+const X = t => G + (t - v0) / (v1 - v0) * (W - G);
+const TT = x => v0 + (x - G) / (W - G) * (v1 - v0);
+
+function size() {
+  const dpr = window.devicePixelRatio || 1;
+  W = scroller.clientWidth;
+  const th = RULER + STRIP + LANE * D.cpus.length + 6;
+  topCv.width = W * dpr; topCv.height = th * dpr; topCv.style.height = th + "px";
+  tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const rh = Math.max(rowsShown.length * ROW, 40);
+  rows.width = W * dpr; rows.height = rh * dpr; rows.style.height = rh + "px";
+  rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+let hatch = null;
+function hatchPattern(ctx) {
+  const c = document.createElement("canvas"); c.width = c.height = 6;
+  const x = c.getContext("2d");
+  x.fillStyle = "rgba(217,154,0,0.25)"; x.fillRect(0, 0, 6, 6);
+  x.strokeStyle = C.ready; x.lineWidth = 1.2;
+  x.beginPath(); x.moveTo(-1, 7); x.lineTo(7, -1); x.stroke();
+  return ctx.createPattern(c, "repeat");
+}
+
+function ticks() {
+  const span = v1 - v0, target = (W - G) / 110;
+  const raw = span / target, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map(k => k * p).find(s => s >= raw);
+  const out = [];
+  for (let t = Math.ceil(v0 / step) * step; t <= v1; t += step) out.push(t);
+  return out;
+}
+
+function drawTop() {
+  const h = topCv.height / (window.devicePixelRatio || 1), ctx = tctx;
+  ctx.clearRect(0, 0, W, h);
+  ctx.fillStyle = C.sheet; ctx.fillRect(0, 0, W, h);
+  ctx.font = "12px " + css("--font"); ctx.textBaseline = "middle";
+  // ruler
+  for (const t of ticks()) {
+    const x = X(t);
+    ctx.fillStyle = C.rule; ctx.fillRect(x, 18, 1, h - 18);
+    ctx.fillStyle = C.ink2; ctx.fillText(fmt(t), x + 3, 11);
+  }
+  ctx.fillStyle = C.ink2;
+  ctx.fillText("Time since start", 10, 11);
+  // explanation strip
+  const sy = RULER;
+  ctx.fillText(sel ? "Why it was late" : "Pick a delay on the left", 10, sy + STRIP / 2);
+  if (sel) {
+    const o = D.findings[sel.f].occurrences[sel.o];
+    for (const p of o.pieces) {
+      const x0 = Math.max(X(p[0]), G), x1 = Math.min(X(p[1]), W);
+      if (x1 <= G || x0 >= W) continue;
+      ctx.fillStyle = (CAT[p[3]] || CAT.other)[1];
+      ctx.fillRect(x0, sy + 3, Math.max(x1 - x0, 1), STRIP - 6);
+    }
+    ctx.strokeStyle = C.ink; ctx.lineWidth = 1;
+    ctx.strokeRect(X(o.start) + 0.5, sy + 2.5, X(o.end) - X(o.start), STRIP - 5);
+  }
+  // CPU lanes
+  D.cpus.forEach((flat, c) => {
+    const y = RULER + STRIP + c * LANE + 2;
+    ctx.fillStyle = C.ink2; ctx.fillText("CPU " + c, 10, y + LANE / 2 - 1);
+    const hl = sel ? new Set(involvedRows()) : null;
+    for (let k = lowerBound(flat, 4, v0) * 4; k < flat.length && flat[k] < v1; k += 4) {
+      const i = flat[k + 2]; if (i < 0) continue;
+      const x0 = Math.max(X(flat[k]), G), x1 = Math.min(X(flat[k + 1]), W);
+      const w = Math.max(x1 - x0, 0.6);
+      const mine = T[i].focus;
+      ctx.fillStyle = hl ? (hl.has(i) ? C.run : "#C5CDD6") : (mine ? C.run : "#9AA6B2");
+      ctx.fillRect(x0, y + 2, w, LANE - 6);
+      if (w > 46) {
+        ctx.save(); ctx.beginPath(); ctx.rect(x0, y, w, LANE); ctx.clip();
+        ctx.fillStyle = "#fff"; ctx.fillText(T[i].name, x0 + 4, y + LANE / 2 - 1);
+        ctx.restore();
+      }
+    }
+  });
+  ctx.fillStyle = C.rule; ctx.fillRect(G - 1, 0, 1, h);
+}
+
+function drawRows() {
+  const ctx = rctx, h = rows.height / (window.devicePixelRatio || 1);
+  ctx.clearRect(0, 0, W, h);
+  ctx.fillStyle = C.sheet; ctx.fillRect(0, 0, W, h);
+  hatch = hatch || hatchPattern(ctx);
+  ctx.font = "12.5px " + css("--font"); ctx.textBaseline = "middle";
+  const tk = ticks();
+  ctx.fillStyle = "#E6EAEE";
+  for (const t of tk) ctx.fillRect(X(t), 0, 1, h);
+  const occ = sel ? D.findings[sel.f].occurrences[sel.o] : null;
+  const yOf = {}; rowsShown.forEach((i, r) => yOf[i] = r * ROW);
+
+  // the delay window
+  if (occ) {
+    ctx.fillStyle = "rgba(15,111,222,0.06)";
+    ctx.fillRect(X(occ.start), 0, X(occ.end) - X(occ.start), h);
+  }
+  const visTop = scroller.scrollTop - ROW, visBot = scroller.scrollTop + scroller.clientHeight + ROW;
+  rowsShown.forEach((i, r) => {
+    const y = r * ROW; if (y < visTop || y > visBot) return;
+    const th = T[i], flat = th.iv;
+    if (r % 2) { ctx.fillStyle = "rgba(27,39,51,0.025)"; ctx.fillRect(0, y, W, ROW); }
+    const hi = y + 5, lo = y + ROW - 6;
+    for (let k = lowerBound(flat, 5, v0) * 5; k < flat.length && flat[k] < v1; k += 5) {
+      const s = flat[k + 2];
+      const x0 = Math.max(X(flat[k]), G), x1 = Math.min(X(flat[k + 1]), W), w = x1 - x0;
+      if (w <= 0 && s !== RUNNING) continue;
+      if (s === RUNNING) { ctx.fillStyle = C.run; ctx.fillRect(x0, hi, Math.max(w, 0.7), lo - hi); }
+      else if (s === READY) { ctx.fillStyle = hatch; ctx.fillRect(x0, y + 9, Math.max(w, 0.7), lo - y - 9); }
+      else if (DEP.has(s)) { ctx.fillStyle = C.wait; ctx.fillRect(x0, lo - 1, w, 2.2); }
+      else if (s !== 0) { ctx.fillStyle = C.idle; ctx.fillRect(x0, lo, w, 1); }
+    }
+    // gutter label
+    ctx.fillStyle = C.sheet; ctx.fillRect(0, y, G - 1, ROW);
+    if (occ && occ.chain[0] === i) { ctx.fillStyle = "rgba(195,54,31,0.10)"; ctx.fillRect(0, y, G - 1, ROW); }
+    ctx.fillStyle = th.focus ? C.ink : C.ink2;
+    ctx.save(); ctx.beginPath(); ctx.rect(0, y, G - 8, ROW); ctx.clip();
+    ctx.fillText((th.focus ? th.name : th.proc.replace(/^procnto.*/, "procnto") + "/" + th.name) + (th.prio != null ? "  " + th.prio : ""), 10, y + ROW / 2);
+    ctx.restore();
+  });
+
+  // explanation overlay: whose time was it, and who held the CPU
+  if (occ) {
+    for (const p of occ.pieces) {
+      const color = (CAT[p[3]] || CAT.other)[1];
+      const x0 = Math.max(X(p[0]), G), x1 = Math.min(X(p[1]), W);
+      if (x1 <= G || x0 >= W) continue;
+      if (p[2] in yOf) { ctx.fillStyle = color; ctx.fillRect(x0, yOf[p[2]] + 1, Math.max(x1 - x0, 1), 3); }
+      if (p[4] >= 0 && p[4] in yOf && p[3] !== "scheduling") {
+        ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+        ctx.strokeRect(x0 + 0.5, yOf[p[4]] + 2.5, Math.max(x1 - x0 - 1, 1), ROW - 5);
+      }
+    }
+    // wake-up arrows down the chain: holder woke the next one up, and so on
+    for (let c = occ.chain.length - 1; c > 0; c--) {
+      const waiter = occ.chain[c - 1], waker = occ.chain[c];
+      const flat = T[waiter].iv;
+      let tw = null;
+      for (let k = lowerBound(flat, 5, occ.start) * 5; k < flat.length && flat[k] < occ.end + 1; k += 5)
+        if (flat[k + 4] === waker && DEP.has(flat[k + 2])) tw = flat[k + 1];
+      if (tw == null || !(waiter in yOf) || !(waker in yOf)) continue;
+      arrow(ctx, X(tw), yOf[waker] + ROW / 2, yOf[waiter] + ROW / 2);
+    }
+  }
+  ctx.fillStyle = C.rule; ctx.fillRect(G - 1, 0, 1, h);
+}
+
+function arrow(ctx, x, y0, y1) {
+  if (x < G || x > W) return;
+  ctx.strokeStyle = C.ink; ctx.fillStyle = C.ink; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1 + (y1 > y0 ? -6 : 6)); ctx.stroke();
+  const d = y1 > y0 ? 1 : -1;
+  ctx.beginPath(); ctx.moveTo(x, y1 - d * 1); ctx.lineTo(x - 4, y1 - d * 8); ctx.lineTo(x + 4, y1 - d * 8); ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y0, 2.5, 0, 7); ctx.fill();
+}
+
+let raf = 0;
+function draw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawTop(); drawRows(); }); }
+
+// ---------- view changes ----------
+function setView(a, b) {
+  const minSpan = 5, span = Math.max(b - a, minSpan);
+  if (span >= D.duration) { a = 0; b = D.duration; }
+  else { a = Math.min(Math.max(a, 0), D.duration - span); b = a + span; }
+  v0 = a; v1 = b; draw();
+}
+function zoom(factor, atX) {
+  const t = TT(atX ?? (G + (W - G) / 2));
+  setView(t - (t - v0) * factor, t + (v1 - t) * factor);
+}
+function pan(frac) { const s = (v1 - v0) * frac; setView(v0 + s, v1 + s); }
+
+for (const cv of [topCv, rows]) {
+  let dragX = null, start = null, moved = false;
+  cv.addEventListener("pointerdown", e => {
+    if (e.offsetX < G) return;
+    dragX = e.clientX; start = [v0, v1]; moved = false;
+    cv.setPointerCapture(e.pointerId); cv.classList.add("dragging");
+  });
+  cv.addEventListener("pointermove", e => {
+    if (dragX != null) {
+      const dt = (e.clientX - dragX) / (W - G) * (start[1] - start[0]);
+      if (Math.abs(e.clientX - dragX) > 2) moved = true;
+      setView(start[0] - dt, start[1] - dt); hideTip();
+    } else tip(cv, e);
+  });
+  cv.addEventListener("pointerup", () => { dragX = null; cv.classList.remove("dragging"); });
+  cv.addEventListener("pointerleave", hideTip);
+  cv.addEventListener("wheel", e => {
+    const zoomIt = e.ctrlKey || e.metaKey || cv === topCv;
+    if (zoomIt && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+      e.preventDefault(); zoom(Math.exp(e.deltaY * 0.0025), e.offsetX);
+    } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) {
+      e.preventDefault(); pan((e.shiftKey ? e.deltaY : e.deltaX) / (W - G));
+    }
+  }, { passive: false });
+}
+scroller.addEventListener("scroll", draw);
+document.addEventListener("keydown", e => {
+  if (e.target.closest && e.target.closest("button") && (e.key === " " || e.key === "Enter")) return;
+  const k = e.key.toLowerCase();
+  if (k === "w" || k === "+" || k === "=") zoom(0.7);
+  else if (k === "s" || k === "-") zoom(1 / 0.7);
+  else if (k === "a" || k === "arrowleft") pan(-0.2);
+  else if (k === "d" || k === "arrowright") pan(0.2);
+  else if (k === "0") setView(0, D.duration);
+  else if (k === "escape") select(null);
+  else return;
+  e.preventDefault();
+});
+document.getElementById("zin").onclick = () => zoom(0.6);
+document.getElementById("zout").onclick = () => zoom(1 / 0.6);
+document.getElementById("fit").onclick = () => setView(0, D.duration);
+document.getElementById("allrows").onclick = () => { onlyInvolved = !onlyInvolved; relayout(); };
+window.addEventListener("resize", relayout);
+
+// ---------- tooltip ----------
+const tipEl = document.getElementById("tip");
+function hideTip() { tipEl.style.display = "none"; }
+function showTip(e, html) {
+  tipEl.innerHTML = html; tipEl.style.display = "block";
+  const r = tipEl.getBoundingClientRect();
+  let x = e.clientX + 14, y = e.clientY + 14;
+  if (x + r.width > innerWidth - 4) x = e.clientX - r.width - 10;
+  if (y + r.height > innerHeight - 4) y = e.clientY - r.height - 10;
+  tipEl.style.left = x + "px"; tipEl.style.top = y + "px";
+}
+function find(flat, stride, t) {
+  const k = lowerBound(flat, stride, t) * stride;
+  return (k < flat.length && flat[k] <= t) ? k : -1;
+}
+function tip(cv, e) {
+  if (e.offsetX < G) return hideTip();
+  const t = TT(e.offsetX);
+  if (cv === rows) {
+    const i = rowsShown[Math.floor(e.offsetY / ROW)];
+    if (i == null) return hideTip();
+    const k = find(T[i].iv, 5, t); if (k < 0) return hideTip();
+    const f = T[i].iv, s = f[k + 2];
+    let extra = "";
+    if (f[k + 4] >= 0) extra = "<br>Woken by " + esc(full(f[k + 4]));
+    showTip(e, "<b>" + esc(full(i)) + "</b><br>" + esc(stateName(s)) + (f[k + 3] >= 0 ? " at priority " + f[k + 3] : "")
+      + " for " + fmt(f[k + 1] - f[k]) + "<br>from " + fmt(f[k]) + extra);
+    return;
+  }
+  const y = e.offsetY;
+  if (y >= RULER && y < RULER + STRIP && sel) {
+    const o = D.findings[sel.f].occurrences[sel.o];
+    const p = o.pieces.find(p => p[0] <= t && t < p[1]); if (!p) return hideTip();
+    const who = p[4] >= 0 ? (p[2] === o.chain[0] ? "" : esc(label(p[2])) + " was ready, ") + "CPU taken by " + esc(full(p[4]))
+                          : esc(label(p[2])) + (p[3] === "own_execution" || p[3] === "dependency_work" ? " running" : " waiting");
+    showTip(e, "<b>" + esc((CAT[p[3]] || CAT.other)[0]) + "</b> for " + fmt(p[1] - p[0]) + "<br>" + who);
+    return;
+  }
+  const c = Math.floor((y - RULER - STRIP - 2) / LANE);
+  if (c >= 0 && c < D.cpus.length) {
+    const flat = D.cpus[c], k = find(flat, 4, t); if (k < 0 || flat[k + 2] < 0) return hideTip();
+    showTip(e, "<b>CPU " + c + "</b>: " + esc(full(flat[k + 2])) + (flat[k + 3] >= 0 ? " at priority " + flat[k + 3] : "")
+      + "<br>for " + fmt(flat[k + 1] - flat[k]));
+    return;
+  }
+  hideTip();
+}
+
+// ---------- side panel ----------
+function legendRows(tot) {
+  const sum = Object.values(tot).reduce((a, b) => a + b, 0) || 1;
+  const keys = Object.keys(tot).filter(k => tot[k] > 0).sort((a, b) => tot[b] - tot[a]);
+  return '<div class="bar">' + keys.map(k => '<span style="width:' + (tot[k] / sum * 100) + '%;background:'
+      + (CAT[k] || CAT.other)[1] + '"></span>').join("") + '</div><div class="legend">'
+    + keys.map(k => '<i style="background:' + (CAT[k] || CAT.other)[1] + '"></i><span>' + esc((CAT[k] || CAT.other)[0])
+      + '</span><span class="v">' + fmt(tot[k]) + '</span>').join("") + "</div>";
+}
+
+function renderSide() {
+  const side = document.getElementById("side");
+  if (!D.findings.length) {
+    side.innerHTML = '<h2>No latency problems found</h2><p class="empty">Every thread that waited was held up only by '
+      + "more important work, normal scheduling, or its own sleep. Zoom in to look at any thread's timeline.</p>";
+    return;
+  }
+  side.innerHTML = "<h2>" + D.findings.length + " root cause" + (D.findings.length > 1 ? "s" : "") + " found</h2>"
+    + D.findings.map((f, fi) => {
+      const k = KIND_COLOR[f.kind] || (CAT[f.cause] || CAT.other)[1];
+      const who = f.culprit ? esc(f.victim.split("/").pop()) + " was delayed by " + esc(f.culprit.split("/").pop())
+                            : esc(f.victim.split("/").pop()) + " was delayed by its own work";
+      const occ = f.occurrences.map((o, oi) => '<button class="occ" data-f="' + fi + '" data-o="' + oi
+        + '" aria-pressed="false" title="Show this occurrence">' + (o.info.at_ms / 1000).toFixed(3) + " s</button>").join("");
+      return '<section class="finding" id="f' + fi + '" style="--k:' + k + '">'
+        + '<button class="finding-head" data-f="' + fi + '">' + esc(f.title) + "</button>"
+        + '<p class="who">' + who + "</p>"
+        + '<p class="lost">' + f.count + (f.count > 1 ? " times, " : " time, ") + fmt(f.lost_us) + " lost in total</p>"
+        + (f.chain ? '<p class="chain">' + esc(f.chain).replace(/ -&gt; /g, " → ") + "</p>" : "")
+        + '<div class="occs">' + occ + "</div>"
+        + '<div class="more"><div class="breakdown" id="bd' + fi + '"></div>'
+        + "<p><b>What happened.</b> " + esc(f.what) + "</p>"
+        + (f.why ? "<p><b>Why.</b> " + esc(f.why) + "</p>" : "")
+        + (f.fix ? "<p><b>Fix.</b> " + esc(f.fix) + "</p>" : "") + "</div></section>";
+    }).join("");
+  side.querySelectorAll(".finding-head").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: 0 }));
+  side.querySelectorAll(".occ").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: +b.dataset.o }));
+}
+
+function select(s) {
+  sel = s; onlyInvolved = true;
+  document.querySelectorAll(".finding").forEach(el => el.classList.toggle("open", !!s && el.id === "f" + s.f));
+  document.querySelectorAll(".occ").forEach(b => b.setAttribute("aria-pressed",
+    String(!!s && +b.dataset.f === s.f && +b.dataset.o === s.o)));
+  if (s) {
+    const o = D.findings[s.f].occurrences[s.o];
+    const bd = document.getElementById("bd" + s.f);
+    bd.innerHTML = "<p><b>This occurrence.</b> " + fmt(o.end - o.start) + " from " + fmt(o.start) + ", split by cause:</p>" + legendRows(o.totals);
+    const pad = (o.end - o.start) * 0.18 + 50;
+    relayout();
+    setView(o.start - pad, o.end + pad);
+    scroller.scrollTop = 0;
+  } else relayout();
+}
+
+function relayout() { computeRows(); size(); draw(); }
+
+// ---------- header ----------
+document.getElementById("title").textContent = D.trace;
+document.getElementById("facts").innerHTML = "<span>" + fmt(D.duration) + " traced</span><span>" + D.cpus_n + " CPUs</span><span>"
+  + D.events.toLocaleString() + " kernel events</span><span>" + N + " threads</span>";
+document.getElementById("key").innerHTML =
+  '<span><i class="sw" style="background:' + C.run + '"></i>running</span>'
+  + '<span><i class="sw" style="background:repeating-linear-gradient(135deg,' + C.ready + ' 0 1.5px,rgba(217,154,0,.25) 1.5px 4px)"></i>ready, waiting for a CPU</span>'
+  + '<span><i class="sw" style="height:2px;background:' + C.wait + '"></i>blocked on another thread</span>'
+  + '<span><i class="sw" style="height:1px;background:' + C.idle + '"></i>sleeping or idle</span>'
+  + '<span class="hint">Drag to pan. Ctrl+scroll or W/S to zoom.</span>';
+
+renderSide();
+relayout();
+if (D.findings.length) select({ f: 0, o: 0 });
+</script>
+</body>
+</html>

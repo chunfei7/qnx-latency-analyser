@@ -14,7 +14,7 @@ CATEGORY_WORDS = {
     "priority_inversion": "a less important thread (priority inversion)",
     "lower_priority": "a less important thread on another CPU",
     "blocked": "waiting on something else",
-    "sleeping": "sleeping",
+    "sleeping": "a late wake-up (still asleep after its release time)",
     "scheduling": "scheduler dispatch",
     "other": "other",
 }
@@ -29,7 +29,10 @@ def group(findings: list[Finding]) -> list[dict]:
     for f in findings:
         top = _top(f.detail.get("culprits", {}))
         if f.kind == "priority_inversion":
-            k = (f.kind, f.victim, top, f.detail["holder"])
+            # One root cause = the same victim stuck behind the same holder through
+            # the same mechanism. Whoever preempted the holder can vary from round
+            # to round (a disk driver once, the hog the next time); the fix is the same.
+            k = (f.kind, f.victim, f.detail["holder"], tuple(f.detail["via"]))
         elif f.kind == "deadline_miss":
             k = (f.kind, f.victim, f.detail["cause"], top)
         else:
@@ -37,6 +40,13 @@ def group(findings: list[Finding]) -> list[dict]:
         g = groups.setdefault(k, {"kind": f.kind, "victim": f.victim, "culprit": top,
                                   "findings": []})
         g["findings"].append(f)
+    for g in groups.values():
+        if g["kind"] == "priority_inversion":
+            total: dict = {}
+            for f in g["findings"]:
+                for c, cyc in f.detail["culprits"].items():
+                    total[c] = total.get(c, 0) + cyc
+            g["culprit"] = _top(total)
     return list(groups.values())
 
 

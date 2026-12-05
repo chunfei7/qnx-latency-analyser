@@ -1,3 +1,5 @@
 {"workload": "w4_deadline_miss",
  "planted": "every 40th ctrl_loop job does 14 ms of work against a 10 ms deadline; nothing else interferes",
- "expect": [{"kind": "deadline_miss", "victim": "ctrl_loop", "cause": "own_execution", "culprit": null, "count": "ground_truth"}]}
+ "expect": [{"kind": "deadline_miss", "victim": "ctrl_loop", "cause": "own_execution", "culprit": null,
+             "count": "measured", "planted_jobs": "inject_job"}],
+ "notes": "Planted misses are the jobs the program marked as slow (INJECT) and measured as late."}

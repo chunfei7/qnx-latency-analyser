@@ -48,12 +48,29 @@ static int inv_fixed;
 static void inv_lock(void)   { if (inv_fixed) pthread_mutex_lock(&inv_mutex);   else sem_wait(&inv_sem); }
 static void inv_unlock(void) { if (inv_fixed) pthread_mutex_unlock(&inv_mutex); else sem_post(&inv_sem); }
 
+/* H and M time themselves from the moment L really holds the lock, not from
+ * the clock alone. In a VM a timer can fire a few ms late; if L's and H's
+ * timers fired together, H (higher priority) would take the lock first and
+ * the round would not show the bug. Polling with short sleeps keeps this
+ * handshake out of the picture: nobody blocks on anybody for it. */
+static volatile int inv_taken = -1;     /* last round in which L took the lock */
+static volatile uint64_t inv_t_lock;    /* when it did */
+
+static void inv_wait_for_lock_taken(int r, uint64_t offset)
+{
+    while (inv_taken < r)
+        sleep_until_ns(now_ns() + 200000);
+    sleep_until_ns(inv_t_lock + offset);
+}
+
 static void *inv_low(void *arg)
 {
     (void)arg;
     for (int r = 0; r < ROUNDS; r++) {
         sleep_until_ns(base_ns + r * MS(100));
         inv_lock();
+        inv_t_lock = now_ns();
+        inv_taken = r;
         burn_us(6000);                 /* critical section: 6 ms of work */
         inv_unlock();
     }
@@ -65,6 +82,7 @@ static void *inv_high(void *arg)
     (void)arg;
     for (int r = 0; r < ROUNDS; r++) {
         sleep_until_ns(base_ns + r * MS(100) + MS(2));
+        inv_wait_for_lock_taken(r, MS(2));
         uev(UEV_WAIT_BEGIN, r, inv_fixed ? WAIT_MUTEX : WAIT_SEM);
         uint64_t t0 = now_ns();
         inv_lock();
@@ -81,6 +99,7 @@ static void *inv_medium(void *arg)
     (void)arg;
     for (int r = 0; r < ROUNDS; r++) {
         sleep_until_ns(base_ns + r * MS(100) + MS(4));
+        inv_wait_for_lock_taken(r, MS(4));
         uev(UEV_INJECT, r, SCEN_SEM_INVERSION);
         burn_us(15000);                /* 15 ms of unrelated CPU work */
     }
@@ -91,6 +110,7 @@ void run_sem_inversion(int fixed)
 {
     inv_fixed = fixed;
     sem_init(&inv_sem, 0, 1);
+    inv_taken = -1;
     base_ns = now_ns() + MS(20);
     pthread_t t[3];
     t[0] = spawn(inv_low,    NULL, "L_logger",  10);
