@@ -1,0 +1,4 @@
+{"workload": "w2_msg_chain",
+ "planted": "H_client (prio 30) -> srvA -> srvB; srvB channel has _NTO_CHF_FIXED_PRIORITY so it serves at prio 10 while M_hog (prio 20) burns 15 ms, 5 rounds",
+ "expect": [{"kind": "priority_inversion", "victim": "H_client", "culprit": "M_hog", "holder": "srvB",
+             "count": 5, "culprit_cpu_us": 15000}]}

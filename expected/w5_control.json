@@ -1,0 +1,3 @@
+{"workload": "w5_control",
+ "planted": "nothing: the same four scenarios with every bug fixed (mutex, priority float on, batch below sensor, no slow path)",
+ "expect": []}

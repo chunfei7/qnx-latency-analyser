@@ -1,0 +1,4 @@
+{"workload": "w3_same_prio_hog",
+ "planted": "batch (SCHED_FIFO prio 20) runs 25 ms bursts at the same priority as sensor (prio 20, 5 ms period), 5 bursts",
+ "expect": [{"kind": "same_priority_starvation", "victim": "sensor", "culprit": "batch", "count": 5},
+            {"kind": "deadline_miss", "victim": "sensor", "cause": "same_priority", "culprit": "batch", "count": "ground_truth"}]}

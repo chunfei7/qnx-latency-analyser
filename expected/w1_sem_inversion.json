@@ -1,0 +1,4 @@
+{"workload": "w1_sem_inversion",
+ "planted": "H_control (prio 30) waits on a semaphore held by L_logger (prio 10) while M_hog (prio 20) burns 15 ms of CPU, 5 rounds",
+ "expect": [{"kind": "priority_inversion", "victim": "H_control", "culprit": "M_hog", "holder": "L_logger",
+             "count": 5, "culprit_cpu_us": 15000}]}
