@@ -1,0 +1,7 @@
+# QEMU disk image and mkqnximage state (rebuild with scripts/vm-build.sh)
+vm/
+# compiled QNX binaries (rebuild with make)
+build/
+__pycache__/
+*.pyc
+.venv/
