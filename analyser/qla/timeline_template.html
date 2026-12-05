@@ -42,6 +42,15 @@ button:focus-visible, .occ:focus-visible, .finding-head:focus-visible, canvas:fo
   outline: 2px solid var(--focus); outline-offset: 1px;
 }
 .hint { color: var(--ink-2); font-size: 12.5px; }
+#tracenav { display: flex; gap: 2px; flex-wrap: wrap; }
+#tracenav[hidden] { display: none; }
+#tracenav a {
+  color: var(--ink); text-decoration: none; padding: 3px 9px; border-radius: 3px;
+  border: 1px solid transparent;
+}
+#tracenav a:hover { border-color: var(--rule); }
+#tracenav a[aria-current="true"] { background: var(--ink); color: #fff; }
+#tracenav a:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 main { display: grid; grid-template-columns: minmax(280px, 360px) 1fr; min-height: 0; }
 aside { border-right: 1px solid var(--rule); overflow-y: auto; padding: 14px 16px 40px; }
 aside h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
@@ -97,6 +106,7 @@ canvas.dragging { cursor: grabbing; }
 <header>
   <h1 id="title"></h1>
   <div class="facts" id="facts"></div>
+  <nav id="tracenav" aria-label="Traces" hidden></nav>
   <div class="tools">
     <button id="zin" title="Zoom in (W)">Zoom in</button>
     <button id="zout" title="Zoom out (S)">Zoom out</button>
@@ -116,9 +126,11 @@ canvas.dragging { cursor: grabbing; }
 </main>
 <div id="tip" role="tooltip"></div>
 <script id="data" type="application/json">__DATA__</script>
+<script id="traces" type="application/json">__TRACES__</script>
 <script>
 "use strict";
-const D = JSON.parse(document.getElementById("data").textContent);
+let D = JSON.parse(document.getElementById("data").textContent);       // null in site mode
+const TRACES = JSON.parse(document.getElementById("traces").textContent); // [] unless site mode
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const C = {
   run: css("--run"), ready: css("--ready"), wait: css("--wait"), idle: css("--idle"),
@@ -137,9 +149,8 @@ const CAT = {
   other:              ["other", "#BBBBBB"],
 };
 const KIND_COLOR = { priority_inversion: CAT.priority_inversion[1], same_priority_starvation: CAT.same_priority[1] };
-const DEP = new Set(D.dependency), RUNNING = D.running, READY = D.ready;
 const G = 190, ROW = 24, RULER = 28, STRIP = 22, LANE = 22;
-const T = D.threads, N = T.length;
+let DEP, RUNNING, READY, T, N;
 
 // ---------- helpers ----------
 function fmt(us) {
@@ -159,7 +170,7 @@ function lowerBound(flat, stride, t) {      // first record whose end > t (recor
 }
 
 // ---------- state ----------
-let v0 = 0, v1 = D.duration;          // visible window, microseconds since trace start
+let v0 = 0, v1 = 1;                   // visible window, microseconds since trace start
 let sel = null;                       // {f, o}
 let onlyInvolved = true;
 let rowsShown = [];
@@ -350,10 +361,11 @@ function arrow(ctx, x, y0, y1) {
 }
 
 let raf = 0;
-function draw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawTop(); drawRows(); }); }
+function draw() { if (D && !raf) raf = requestAnimationFrame(() => { raf = 0; drawTop(); drawRows(); }); }
 
 // ---------- view changes ----------
 function setView(a, b) {
+  if (!D) return;
   const minSpan = 5, span = Math.max(b - a, minSpan);
   if (span >= D.duration) { a = 0; b = D.duration; }
   else { a = Math.min(Math.max(a, 0), D.duration - span); b = a + span; }
@@ -392,7 +404,8 @@ for (const cv of [topCv, rows]) {
 }
 scroller.addEventListener("scroll", draw);
 document.addEventListener("keydown", e => {
-  if (e.target.closest && e.target.closest("button") && (e.key === " " || e.key === "Enter")) return;
+  if (!D || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest && e.target.closest("button, a") && (e.key === " " || e.key === "Enter")) return;
   const k = e.key.toLowerCase();
   if (k === "w" || k === "+" || k === "=") zoom(0.7);
   else if (k === "s" || k === "-") zoom(1 / 0.7);
@@ -512,12 +525,42 @@ function select(s) {
   } else relayout();
 }
 
-function relayout() { computeRows(); size(); draw(); }
+function relayout() { if (!D) return; computeRows(); size(); draw(); }
 
-// ---------- header ----------
-document.getElementById("title").textContent = D.trace;
-document.getElementById("facts").innerHTML = "<span>" + fmt(D.duration) + " traced</span><span>" + D.cpus_n + " CPUs</span><span>"
-  + D.events.toLocaleString() + " kernel events</span><span>" + N + " threads</span>";
+// ---------- loading a trace ----------
+function boot(d) {
+  D = d; DEP = new Set(D.dependency); RUNNING = D.running; READY = D.ready; T = D.threads; N = T.length;
+  v0 = 0; v1 = D.duration; sel = null; onlyInvolved = true;
+  document.getElementById("title").textContent = D.trace;
+  document.title = D.trace + " latency timeline";
+  document.getElementById("facts").innerHTML = "<span>" + fmt(D.duration) + " traced</span><span>" + D.cpus_n
+    + " CPUs</span><span>" + D.events.toLocaleString() + " kernel events</span><span>" + N + " threads</span>";
+  document.querySelectorAll("#tracenav a").forEach(a => a.setAttribute("aria-current", String(a.dataset.t === D.trace)));
+  renderSide();
+  relayout();
+  if (D.findings.length) select({ f: 0, o: 0 });
+}
+
+// Site mode: several traces, each in data/<name>.json, picked by #name.
+function route() {
+  const want = location.hash.slice(1);
+  const t = TRACES.find(x => x.name === want) || TRACES[0];
+  document.getElementById("side").innerHTML = '<p class="empty">Loading ' + esc(t.name) + "…</p>";
+  fetch("data/" + t.name + ".json").then(r => {
+    if (!r.ok) throw new Error(r.status + " " + r.statusText);
+    return r.json();
+  }).then(boot).catch(e => {
+    document.getElementById("side").innerHTML = '<p class="empty">Could not load the trace data for '
+      + esc(t.name) + " (" + esc(e.message) + "). Reload the page to try again.</p>";
+  });
+}
+if (TRACES.length) {
+  const nav = document.getElementById("tracenav");
+  nav.innerHTML = TRACES.map(t => '<a href="#' + esc(t.name) + '" data-t="' + esc(t.name) + '" title="'
+    + esc(t.what) + '">' + esc(t.label) + "</a>").join("");
+  nav.hidden = false;
+}
+
 document.getElementById("key").innerHTML =
   '<span><i class="sw" style="background:' + C.run + '"></i>running</span>'
   + '<span><i class="sw" style="background:repeating-linear-gradient(135deg,' + C.ready + ' 0 1.5px,rgba(217,154,0,.25) 1.5px 4px)"></i>ready, waiting for a CPU</span>'
@@ -525,9 +568,8 @@ document.getElementById("key").innerHTML =
   + '<span><i class="sw" style="height:1px;background:' + C.idle + '"></i>sleeping or idle</span>'
   + '<span class="hint">Drag to pan. Ctrl+scroll or W/S to zoom.</span>';
 
-renderSide();
-relayout();
-if (D.findings.length) select({ f: 0, o: 0 });
+if (D) boot(D);
+else { window.addEventListener("hashchange", route); route(); }
 </script>
 </body>
 </html>

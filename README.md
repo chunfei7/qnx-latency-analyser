@@ -49,7 +49,8 @@ scripts/capture-all.sh       # build, run each workload under tracelogger, fetch
 
 cd analyser
 python3 -m qla ../traces/w1_sem_inversion.jsonl.gz                 # text report
-python3 -m qla.timeline ../traces/w1_sem_inversion.jsonl.gz -o w1.html   # interactive timeline
+python3 -m qla.timeline ../traces/w1_sem_inversion.jsonl.gz -o w1.html   # interactive timeline, one file
+python3 -m qla.timeline ../traces/*.jsonl.gz --expected ../expected --site site/   # all traces, needs a web server
 python3 -m qla.evaluate ../traces ../expected                       # grade against the planted bugs
 python3 -m qla.crosscheck ../traces/*.kev                           # compare with traceprinter
 python3 -m unittest -v                                              # unit tests

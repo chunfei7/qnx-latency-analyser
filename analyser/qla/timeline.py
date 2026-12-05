@@ -107,24 +107,60 @@ def build_data(m: model.Model, causes: list[dict], groups: list[dict]) -> dict:
             "threads": threads, "cpus": cpus, "markers": markers, "findings": findings}
 
 
-def render(path: str, opt: analyse.Options | None = None) -> str:
+def data_for(path: str, opt: analyse.Options | None = None) -> dict:
     tr = trace.load(path)
     m = model.build(tr)
     groups = report.group(analyse.analyse(m, opt or analyse.Options()))
     causes = [report.describe(m, g) for g in groups]
-    data = build_data(m, causes, groups)
-    blob = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
+    return build_data(m, causes, groups)
+
+
+def _page(title: str, data, traces: list) -> str:
+    j = lambda o: json.dumps(o, separators=(",", ":")).replace("</", "<\\/")
     html = open(TEMPLATE, encoding="utf-8").read()
-    return html.replace("__TITLE__", data["trace"]).replace("__DATA__", blob)
+    return (html.replace("__TITLE__", title).replace("__DATA__", j(data))
+            .replace("__TRACES__", j(traces)))
+
+
+def render(path: str, opt: analyse.Options | None = None) -> str:
+    data = data_for(path, opt)
+    return _page(data["trace"], data, [])
+
+
+def site(paths: list[str], out_dir: str, expected_dir: str | None = None) -> None:
+    """Several traces in one folder: index.html plus data/<trace>.json, picked by #trace."""
+    os.makedirs(os.path.join(out_dir, "data"), exist_ok=True)
+    traces = []
+    for p in paths:
+        data = data_for(p)
+        name = data["trace"]
+        with open(os.path.join(out_dir, "data", name + ".json"), "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+        what = ""
+        spec = os.path.join(expected_dir or "", name + ".json")
+        if expected_dir and os.path.exists(spec):
+            what = json.load(open(spec)).get("planted", "")
+        num, _, rest = name.partition("_")
+        traces.append({"name": name, "label": "%s %s" % (num, rest.replace("_", " ")), "what": what})
+    with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
+        f.write(_page("QNX latency timeline", None, traces))
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="qla.timeline")
-    ap.add_argument("trace")
-    ap.add_argument("-o", "--out", required=True)
+    ap.add_argument("trace", nargs="+")
+    ap.add_argument("-o", "--out", help="write one self-contained HTML file for one trace")
+    ap.add_argument("--site", help="write a folder with index.html and data/*.json for several traces")
+    ap.add_argument("--expected", help="expected/ folder, to describe each trace in --site mode")
     a = ap.parse_args(argv)
-    open(a.out, "w", encoding="utf-8").write(render(a.trace))
-    print("wrote", a.out)
+    if a.site:
+        site(a.trace, a.site, a.expected)
+        print("wrote", os.path.join(a.site, "index.html"))
+    elif a.out and len(a.trace) == 1:
+        open(a.out, "w", encoding="utf-8").write(render(a.trace[0]))
+        print("wrote", a.out)
+    else:
+        ap.error("give -o FILE with one trace, or --site DIR")
     return 0
 
 
