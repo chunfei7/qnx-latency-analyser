@@ -10,8 +10,8 @@ and writes the marker the kernel would have written.
         -o ../traces/lossy/w1_sem_inversion_cut.jsonl.gz
 
   the experiment (docs/LOSS.md): cut a window at many places around every
-  planted delay, and count how often the answer is right, wrong, or an
-  honest "cannot tell". Each cut is analysed twice: once as it is, and once
+  planted delay, and count how often the answer is right, wrong, or
+  "cannot tell". Each cut is analysed twice: once as it is, and once
   "blind", with the DROPPED marker removed, which is what a tool that does
   not look for lost data would see.
     python3 -m qla.lossdemo sweep ../traces ../expected --md ../docs/LOSS.md
@@ -87,15 +87,15 @@ def sweep_one(args):
             starts.add(round(x, 3))
             x += step_ms
     res = {"trace": os.path.basename(path).replace(".jsonl.gz", ""), "cuts": 0, "truth": len(truth)}
-    for mode in ("honest", "blind"):
+    for mode in ("checked", "blind"):
         res[mode] = {"right": 0, "wrong": 0, "cannot_tell": 0, "cuts_with_wrong": 0, "examples": [],
                      "silent": 0, "inside": 0, "start_lost": 0}
     for s in sorted(starts):
         a = tr.t0 + cyc(s)
         b = a + cyc(for_ms)
         res["cuts"] += 1
-        for mode in ("honest", "blind"):
-            _, explained, unsure = _answers(cut(rows, a, b, marker=(mode == "honest")), header, path, process)
+        for mode in ("checked", "blind"):
+            _, explained, unsure = _answers(cut(rows, a, b, marker=(mode == "checked")), header, path, process)
             wrong = [e for e in explained if e not in truth_set]
             r = res[mode]
             r["right"] += len(explained) - len(wrong)
@@ -171,7 +171,7 @@ def main(argv=None) -> int:
     tot = {m: {k: sum(r[m][k] for r in results)
                for k in ("right", "wrong", "cannot_tell", "cuts_with_wrong", "silent", "inside",
                          "start_lost")}
-           for m in ("honest", "blind")}
+           for m in ("checked", "blind")}
     cuts = sum(r["cuts"] for r in results)
     lines = [
         "# Lost trace data: does the analyser say so, or guess?", "",
@@ -198,16 +198,16 @@ def main(argv=None) -> int:
         "copies with a wrong answer |",
         "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
-        h, b = r["honest"], r["blind"]
+        h, b = r["checked"], r["blind"]
         lines.append("| %s | %d | %d | %d | %d | %d | %d | %d | %d | %d | %d of %d |" % (
             r["trace"], r["cuts"], h["right"], h["wrong"], h["cannot_tell"], h["silent"], h["start_lost"],
             b["right"], b["wrong"], b["silent"] + b["start_lost"], b["cuts_with_wrong"], r["cuts"]))
-    h, b = tot["honest"], tot["blind"]
+    h, b = tot["checked"], tot["blind"]
     lines.append("| **Total** | **%d** | **%d** | **%d** | **%d** | **%d** | **%d** | **%d** | **%d** | **%d** | **%d of %d** |" % (
         cuts, h["right"], h["wrong"], h["cannot_tell"], h["silent"], h["start_lost"], b["right"], b["wrong"],
         b["silent"] + b["start_lost"], b["cuts_with_wrong"], cuts))
-    lines += ["", "With the check, %d damaged copies produced %d wrong answers and %d honest \"cannot "
-              "tell\"s. %d delays went missing because the event that begins them was deleted, and "
+    lines += ["", "With the check, %d damaged copies produced %d wrong answers and %d times \"cannot "
+              "tell\". %d delays went missing because the event that begins them was deleted, and "
               "%d went missing for any other reason. Without the check, %d copies gave at least one "
               "wrong answer (%d wrong answers in all) and %d delays went missing with no warning at all."
               % (cuts, h["wrong"], h["cannot_tell"], h["start_lost"], h["silent"], b["cuts_with_wrong"],
@@ -221,7 +221,7 @@ def main(argv=None) -> int:
     lines += ["- %s: %s" % (r["trace"], e) for r in results for e in r["blind"]["examples"]][:8] or ["- none"]
     if h["wrong"]:
         lines += ["", "## Wrong answers that got through the check", ""]
-        lines += ["- %s: %s" % (r["trace"], e) for r in results for e in r["honest"]["examples"]]
+        lines += ["- %s: %s" % (r["trace"], e) for r in results for e in r["checked"]["examples"]]
     lines += ["", "## Limits", "",
               "- If the event that begins a wait is lost, the thread never appears to wait, so "
               "that delay cannot be listed even as \"cannot tell\" (the \"start lost\" column). The "

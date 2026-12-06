@@ -24,7 +24,7 @@ A delay is **silently missing** if the complete recording has it and the damaged
 | w4_deadline_miss | 96 | 466 | 0 | 24 | 0 | 5 | 470 | 0 | 10 | 0 of 96 |
 | **Total** | **1234** | **12727** | **0** | **693** | **0** | **38** | **12957** | **95** | **193** | **40 of 1234** |
 
-With the check, 1234 damaged copies produced 0 wrong answers and 693 honest "cannot tell"s. 38 delays went missing because the event that begins them was deleted, and 0 went missing for any other reason. Without the check, 40 copies gave at least one wrong answer (95 wrong answers in all) and 193 delays went missing with no warning at all.
+With the check, 1234 damaged copies produced 0 wrong answers and 693 times "cannot tell". 38 delays went missing because the event that begins them was deleted, and 0 went missing for any other reason. Without the check, 40 copies gave at least one wrong answer (95 wrong answers in all) and 193 delays went missing with no warning at all.
 
 The check is cautious: 230 of those 693 "cannot tell"s would have come out right without it. That is the price of never guessing.
 

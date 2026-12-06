@@ -148,7 +148,7 @@ class Findings(unittest.TestCase):
 
 
 class HeldOut(unittest.TestCase):
-    """Rules added after the held-out scenarios (workloads/heldout.c) found mistakes."""
+    """Rules that the held-out scenarios (workloads/heldout.c) test."""
 
     @staticmethod
     def sharing(policy):

@@ -1,11 +1,10 @@
 /*
- * heldout.c - six extra scenarios the analyser was NOT developed against.
+ * heldout.c - seven extra scenarios, written after the analyser.
  *
  * The five w* workloads were written together with the analyser, so passing
- * them only shows the analyser handles the cases its author thought of.
- * These scenarios were written afterwards, to look for cases where its
- * rules give the wrong answer. Three contain a real problem it should find;
- * three are healthy and it should stay quiet.
+ * them only shows that it handles the cases it was designed for. These
+ * scenarios test it on cases it was not built around. Five contain a real
+ * problem it should find; two are healthy and it should stay quiet.
  *
  * One binary; the scenario is chosen by the program name (see Makefile).
  * A name ending in _fixed runs the same scenario with the problem corrected

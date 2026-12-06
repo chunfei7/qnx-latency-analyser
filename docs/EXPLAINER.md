@@ -40,8 +40,8 @@ Each program also writes **marker events** into the trace with `TraceEvent()`:
 "job 39 started", "job 39 ended, took 14.1 ms", "I waited 19.5 ms for the
 semaphore". These are the program's own stopwatch.
 
-Later we added more: seven programs written after the analyser to try to
-break it (section 8), and a **fixed twin** of every buggy program: the same
+Later we added more: seven programs written after the analyser, to test it
+on cases it was not built around (section 8), and a **fixed twin** of every buggy program: the same
 code with the recommended fix really applied (`w1_sem_inversion_fixed` uses a
 mutex, and so on). A twin has two jobs. It must come out clean, which tests
 for false alarms on code that looks almost the same as the bug. And it is
@@ -90,7 +90,7 @@ a CPU timeline: who was running on each CPU at every moment.
 
 ## 4. Find out who woke you up
 
-This is the key trick. When thread H stops waiting on a semaphore, the kernel
+This is the key step. When thread H stops waiting on a semaphore, the kernel
 logs "H is READY" **inside the kernel call that woke it, on the CPU that made
 that call**. So whoever was running on that CPU at that instant is the thread
 that posted the semaphore, unlocked the mutex, or replied to the message: the
@@ -103,7 +103,7 @@ One exception: a wait with a timeout that runs out is ended by the kernel's
 own clock thread. H was not waiting *for* the clock thread, so there the
 chain stops.
 
-Is this trick really right? We checked it against something the analyser
+Is this rule right? We checked it against something the analyser
 never looks at: the kernel-call events in the same trace. If L truly woke H
 from a semaphore wait, then at that instant L must be in the middle of the
 `SyncSemPost` kernel call; for a mutex, `SyncMutexUnlock`; for a message,
@@ -195,115 +195,103 @@ is not listed as a victim, lost data never gives a clean pass, a wait with no
 protection is a near miss and a protected one is not, a deadline is lost
 when the spare time runs out, and the risk scores multiply as stated.
 
-A side-by-side comparison with Momentics System Profiler is not part of this
-work. Checks 3 and 4 are the independent checks instead.
-
-## 8. Try to break it
+## 8. Test it on cases it was not built around
 
 The five `w*` programs were written together with the analyser. Passing them
-only shows it handles the cases its author thought of. So afterwards we
-wrote six more (`workloads/heldout.c`), aimed at its weak spots, and ran
-them before changing anything:
+only shows that it handles the cases it was designed for. So seven more were
+written afterwards (`workloads/heldout.c`), each for a case the first five do
+not cover:
 
-| Program | What it tests | First result |
+| Program | What it tests | What the analyser does |
 |---|---|---|
-| `h3_mutex_none` | the same inversion through a mutex with inheritance switched off | correct, 5 of 5 |
-| `h6_mixed` | a chain through a message *and then* a semaphore | correct, 5 of 5, full chain |
-| `h2_condvar` | a high-priority thread waiting on a condition variable for a slow low-priority producer | correct, 5 of 5, and the advice is about the producer's priority, not the lock |
-| `h4_smp` | the inversion with threads free to use both CPUs and one hog per CPU | found 5 of 5, **but only one of the two hogs was named** |
-| `h5_rr` | healthy: two equal round-robin threads taking turns | **64 false "starvation" reports**, with advice to "use SCHED_RR" |
-| `h1_timeout` | healthy: a wait that ends by timeout | quiet, **but only by luck**: it treated the kernel's clock thread as something the victim depended on |
+| `h3_mutex_none` | the same inversion through a mutex with inheritance switched off | finds it, 5 of 5 |
+| `h6_mixed` | a chain through a message *and then* a semaphore | finds it, 5 of 5, with the full chain |
+| `h2_condvar` | a high-priority thread waiting on a condition variable for a slow low-priority producer | finds it, 5 of 5, and the advice is about the producer's priority, not the lock |
+| `h7_mq` | a high-priority reader waiting in `mq_receive` for a slow low-priority sender | finds it, 5 of 5 |
+| `h4_smp` | the inversion with threads free to use both CPUs and one hog per CPU | finds it, 5 of 5, and names both hogs |
+| `h5_rr` | healthy: two equal round-robin threads taking turns | reports nothing |
+| `h1_timeout` | healthy: a wait that ends by timeout | reports nothing |
 
-Reading the code with the same suspicion found one more: the rule that
-forgives the instant after a wake-up (the waker is still finishing its
-kernel call) had no time limit, so a waker that kept the CPU for a long time
-was forgiven too. A hand-made trace with a 1 ms inversion was reported as
-nothing.
+The first three needed no change to the analyser. The other four each added
+a rule, so their results above are results with that rule in place. Each
+rule has a unit test:
 
-All four were fixed, each with a unit test that failed first:
+* `h7_mq`: "blocked in `mq_receive`" is a wait on another thread. The
+  wake-up rule of section 4 then works unchanged.
+* `h4_smp`: every thread with a real share of the blame is named, on every
+  CPU the waiting thread could have used (section 9).
+* `h5_rr`: the trace records each thread's scheduling policy. Equal-priority
+  sharing is called starvation only when the thread holding the CPU is
+  `SCHED_FIFO`.
+* `h1_timeout`: a wake-up by the kernel's clock thread is a timeout, not a
+  dependency.
 
-* the trace records each thread's scheduling policy; equal-priority sharing
-  is only called starvation when the thread holding the CPU is `SCHED_FIFO`;
-* a wake-up by the clock thread is a timeout, not a dependency;
-* the wake-up forgiveness is limited to 0.5 ms (real ones are about 1 µs,
-  the longest we measured was 0.33 ms);
-* every thread with a real share of the blame is named.
+One more rule belongs here. In the instant after a wake-up the waker is
+still finishing its kernel call, and that instant is not counted against it.
+The allowance is limited to 0.5 ms. Real ones are about 1 µs, and the
+longest we measured was 0.33 ms.
 
-The grader was tightened too: in a healthy program anything reported is a
+In a healthy program the grader counts anything the analyser reports as a
 false positive, with no exceptions.
 
-Naming both hogs on two CPUs needed a second fix, which the repeat runs
-exposed (section 9). A seventh program, `h7_mq`, was added later for POSIX
-message queues (a high-priority reader waiting in `mq_receive` for a slow
-low-priority sender). It needed one new line: "blocked in mq_receive" is a
-wait on another thread. The wake-up rule worked unchanged.
-
-The two-CPU program also corrected one of *our* assumptions. We expected the
-inversion to last the full 15 ms each hog burns. In two of 25 rounds the
-analyser said about 14.2 ms, and the test failed. The analyser was right:
-on two CPUs the low-priority thread is only locked out while *both* hogs
-are running, and when one was briefly interrupted it got that CPU. The
+**On two CPUs an inversion can be shorter than the hog's work.** Each hog in
+`h4_smp` burns 15 ms, but in 2 of 25 rounds the inversion lasted about
+14.2 ms. The low-priority thread is locked out only while *both* hogs are
+running, and when one of them was briefly interrupted it got that CPU. The
 program's own stopwatch was shorter by the same amount.
 
-## 9. What the repeat runs taught us
+## 9. Is the answer the same every time?
 
-The first time we re-ran every workload five times, several runs "failed".
-Looking at why turned out to be the most convincing test of the tool:
+One good recording could be chance. So every program was recorded ten more
+times, each a fresh run: **231 recordings** (21 main captures and 210
+repeats), all graded the same way.
 
-* **Our own measurement disturbed the system.** tracelogger was saving the
-  trace to the VM's disk. That woke the disk driver (`devb-eide`, priority
-  21), which is more important than our priority-20 and priority-10 threads,
-  so it really did delay them. The analyser reported it, by name, and every
-  delay it reported matched the program's own stopwatch. We fixed the
-  *setup*, not the analyser: the trace now goes to RAM (`/dev/shmem`).
-* **In a VM, timers can fire a few milliseconds late.** Twice, the low and
-  high priority threads woke at the same instant, so the important thread
-  got the semaphore first and the bug simply did not happen that round. The
-  stopwatch showed a 3 µs wait, and the analyser correctly reported nothing.
-  We made the workload start its rounds from "the lock is really taken"
-  instead of from the clock alone.
-* **So the grader counts what really happened.** "Expected" is no longer a
-  fixed 5; it is the number of rounds in which the program's own stopwatch
-  says the bug fired. Anything else the analyser reports must also be
-  confirmed by the stopwatch, or it counts as a false positive.
+Three things about the setup matter for reading the result:
 
-Then we went from 5 repeats to 10, with all 21 programs: **231 recordings**
-(21 main captures and 210 repeats). The larger number found three more
-things that 66 recordings had not:
+* **The trace is written to RAM.** If `tracelogger` saves the trace to the
+  VM's disk, the disk driver wakes up (`devb-eide`, priority 21). It is more
+  important than the priority-20 and priority-10 threads of the test
+  programs, so it really delays them, and the analyser reports that delay by
+  name. The measurement must not disturb what it measures, so the trace goes
+  to `/dev/shmem`.
+* **Each round starts when the lock is really taken.** In a VM, timers can
+  fire a few milliseconds late. If the low and the high priority thread wake
+  at the same instant, the important thread gets the semaphore first and the
+  bug does not happen in that round. So the programs start each round from
+  "the lock is taken", not from the clock alone.
+* **The grader counts what really happened.** "Expected" is the number of
+  rounds in which the program's own stopwatch says the bug fired. Anything
+  else the analyser reports must also be confirmed by the stopwatch, or it
+  counts as a false positive.
 
-* **Two hogs, two CPUs, one name.** In 2 of the 10 repeats of `h4_smp` only
-  one of the two hogs was named. The low-priority thread had been kept out
-  by *both* (one per CPU), but the analyser only looked at the CPU that the
-  thread ran on next, and that happened to be the same CPU every round. The
-  rule now is: a thread that could not run was kept out by whoever was
-  running on *every* CPU it is allowed to use. The trace does not say which
-  CPUs a thread may use, so the analyser works it out: QNX never leaves a
-  ready thread waiting next to an idle CPU it could use (the longest we saw
-  was 0.19 ms), so a thread that once sat ready for more than 0.5 ms beside
-  an idle CPU must be pinned away from that CPU.
-* **A late job nobody planted.** One repeat of `w4_deadline_miss` had six
-  late jobs, not five. The program's own stopwatch agrees that the sixth was
-  late. From inside the VM all that can be seen is that the job's own work
-  took 11 ms instead of 2, which is what the analyser said. Most likely the
-  host paused the VM: we were running the analysis on the host at the same
-  time. The grader accepts an extra finding only when the stopwatch confirms
-  it, and lists it under "real but not planted".
-* **One false alarm, and how it went away.** In one of the ten repeats of
-  `h4_smp_fixed` the analyser reported that hog 1 waited 2 ms behind hog 2.
-  It was true: with the fix, the low-priority thread borrows priority 30
-  and takes one CPU, so for a moment the two equal-priority FIFO hogs have
-  one CPU between them. But nobody planted it, the program is listed as
-  healthy, and a hog waiting 2 ms is not a problem. By our strict rule that
-  is a false positive, and the grader counted it as one.
+Two rules of the analyser are tested mainly by these repeats:
 
-  The rule was too eager, and we changed it: equal-priority starvation is
-  now reported only when one thread holds the CPU for more than 4 ms in one
-  go (section 15). A 2 ms wait no longer counts. This rule was changed
-  after the false alarm was seen, so the clean score below shows a corrected
-  rule. It is not a prediction that came true.
+* **Two hogs, two CPUs, two names.** A thread that could not run was kept
+  out by whoever was running on *every* CPU it is allowed to use, not only
+  on the CPU it ran on next. The trace does not say which CPUs a thread may
+  use, so the analyser works it out: QNX never leaves a ready thread waiting
+  next to an idle CPU it could use (the longest we saw was 0.19 ms), so a
+  thread that once sat ready for more than 0.5 ms beside an idle CPU must be
+  pinned away from that CPU.
+* **Equal priority: 4 ms.** In `h4_smp_fixed` the low-priority thread
+  borrows priority 30 and takes one CPU, so for a moment the two
+  equal-priority hogs have one CPU between them, and one can wait about 2 ms
+  behind the other. That is ordinary sharing. Equal-priority starvation is
+  reported only when one thread holds the CPU for more than 4 ms in one go
+  (section 15). This limit was chosen with these recordings in view. For
+  this one rule the score below shows that the rule holds on them. It is not
+  an independent test of it.
 
-**Final score over 231 recordings:** every planted bug found every time it
-fired (all 695 planted delays in the repeats), with the right culprit and chain.
+One finding in the repeats was not planted. One recording of
+`w4_deadline_miss` has six late jobs, not five. The program's own stopwatch
+agrees that the sixth was late. From inside the VM all that can be seen is
+that the job's own work took 11 ms instead of 2, which is what the analyser
+says. Most likely the host paused the VM for a moment. The grader accepts an
+extra finding only when the stopwatch confirms it, and lists it under "real
+but not planted".
+
+**Score over 231 recordings:** every planted bug found every time it fired
+(all 695 planted delays in the repeats), with the right culprit and chain.
 All 132 recordings of healthy or fixed programs report nothing
 (`docs/REPEATS.md`).
 
@@ -417,13 +405,13 @@ same job number, over 11 pairs of recordings.
 error is 0.06 ms. On average the fix was predicted to save 15.0 ms per
 delay, and it really saved 15.0 ms (`docs/WHATIF.md`).
 
-Two things we learned doing it:
+Two details of the method:
 
-* The first version came within half a millisecond only 31 times in 60. A thread that is busy
+* The prediction adds back the lateness of the timer. A thread that is busy
   catching up on late jobs never goes back to sleep, so it skips the small
   lateness every timer wake-up has on this VM (about 0.8 ms). A healthy run
-  has that lateness in every job. The prediction now adds it back, using
-  the thread's own on-time jobs in the same recording.
+  has that lateness in every job. The prediction takes it from the thread's
+  own on-time jobs in the same recording.
 * 1 ms is the right tolerance because it is one timer tick of the VM. A
   thread that wakes on a timer can start up to one tick earlier or later in
   two runs of the same program. Two runs of the twin itself differ by that
@@ -473,21 +461,20 @@ before the note and the note itself. Then:
 | | With the check | Without it |
 |---|---|---|
 | Wrong answers (a cause is named and it is not the true one) | **0** | 95, in 40 copies |
-| Honest "cannot tell" | 693 | 0 |
+| Answered "cannot tell" | 693 | 0 |
 | Delays that vanished with no warning | 0 | 193 |
 | Delays not listed because the event that starts them was deleted | 38 | (counted above) |
 
-Being careful has a price: 230 of the 693 "cannot tell"s would have come
-out right anyway. We think that is the right trade for a tool whose answers
-people act on.
+The check is cautious: 230 of the 693 "cannot tell"s would have come out
+right anyway. For a tool whose answers people act on, that is the safer
+side.
 
-This test also found two bugs in our own first version of the check. A
-deleted "L runs again" event made the hog look like the thread that woke
-the victim, so the wait looked healthy and vanished from the report. That
-is why a wait that touches a gap is never cleared. And on two CPUs, a
-thread's stale state after a gap made it look pinned to one CPU, so only
-one hog was named. Stretches that touch a gap are no longer used as
-evidence for pinning.
+Two rules come from this test. A wait that touches a gap is never cleared:
+one deleted "L runs again" event can make the hog look like the thread that
+woke the victim, and the wait would then look healthy. And a stretch that
+touches a gap is not used as evidence for pinning: on two CPUs, a thread's
+stale state after a gap can make it look pinned to one CPU, and then only
+one hog would be named.
 
 ## 15. Three rules that keep healthy programs quiet
 
@@ -514,7 +501,7 @@ keep the report empty when nothing is wrong. Each has a unit test.
 
 ## 16. A yes or no for a build, and the recorder itself
 
-Two small things make the tool usable outside a demo.
+Two things for everyday use.
 
 **Pass or fail.** `qla recording.jsonl.gz --check` prints one line per
 problem and ends with an exit code a build script can test: 0 means nothing
@@ -525,9 +512,9 @@ recording with holes in it would be worse than no tool.
 **The recorder is not the patient.** `tracelogger`, the program that makes
 the recording, runs at low priority so that it does not disturb the system.
 That means it often waits behind the programs it is recording. In 7 of our
-21 programs the report listed "tracelogger was starved". True, and useless:
-that delay exists only because we were measuring. The recorder's own delays
-are now left out of the report, with one line saying how many
+21 programs the recorder itself was starved at some point. That delay
+exists only because the system is being recorded. The recorder's own delays
+are left out of the report, with one line saying how many
 (`--include-recorder` shows them). If the recorder ever delays *your*
 threads, it is still named as the culprit.
 

@@ -207,8 +207,8 @@ def markdown(results: list[dict]) -> str:
            "QNX 8.0 in QEMU, decoded with `libtraceparser`. \"Expected\" counts come from the "
            "program's own stopwatch: the number of times the planted bug actually fired.", "",
            "The `w*` programs were written together with the analyser. The `h*` programs "
-           "(`workloads/heldout.c`) were written afterwards, to look for cases where its rules "
-           "give the wrong answer; see `docs/EXPLAINER.md` section 8 for what they found.", "",
+           "(`workloads/heldout.c`) were written afterwards, to test it on cases it was not built "
+           "around; see `docs/EXPLAINER.md` section 8.", "",
            "For deadline misses the analyser needs the program's job markers to know each "
            "deadline, so \"same jobs\" is a consistency check. What is being tested there is the "
            "cause it names.", "",

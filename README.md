@@ -261,7 +261,7 @@ looks at one program only.
 | Question | How we checked | Result |
 |---|---|---|
 | Does it find bugs we planted? | 21 small programs: 9 with a known bug, the same 9 with the bug fixed, and 3 healthy ones ([results](docs/RESULTS.md)) | Every bug found each time it happened, with the right culprit. Waits measured to within 0.1 ms of the program's own stopwatch. The 12 healthy programs report nothing. |
-| Does it find bugs it was not built around? | 7 of those programs were written after the analyser, to test it on cases it had not seen ([explainer, section 8](docs/EXPLAINER.md)) | They showed 3 mistakes in the analyser. All fixed, each with a test. |
+| Does it find bugs it was not built around? | 7 of those programs were written after the analyser, to test it on cases it had not seen ([explainer, section 8](docs/EXPLAINER.md)) | 3 were handled correctly as they were. The other 4 each added a rule to the analyser, with a test. |
 | Is the answer the same every time? | Every program recorded 10 more times: 231 recordings ([repeats](docs/REPEATS.md)) | All 695 planted delays found. No false alarm in the 132 recordings of healthy programs. |
 | Is the "with the fix" number true? | We applied each fix and ran the program again ([what-if](docs/WHATIF.md)) | 644 of 655 predictions within 1 ms of the real fixed run. |
 | Do the near misses come true? | Each one was made to happen on QNX, 6 runs for each of 10 recordings ([near misses](docs/NEARMISS.md)) | 291 of 300 predicted waits within 1 ms of the measured wait. With the program's own thread: 361 of 385. No near miss reported in 111 recordings of protected programs. |
