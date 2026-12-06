@@ -190,7 +190,7 @@ static void *hog_at_2ms(void *arg)
 {
     (void)arg;
     for (int r = 0; r < ROUNDS; r++) {
-        sleep_until_ns(base_ns + r * MS(100) + MS(2));
+        sleep_until_ns(base_ns + r * MS(100) + MS(2) + hog_shift_ns);
         uev(UEV_INJECT, r, 0);
         burn_us(15000);
     }
@@ -309,8 +309,8 @@ static void *lk_hog(void *arg)
 {
     int first = (arg == NULL);
     for (int r = 0; r < ROUNDS; r++) {
-        sleep_until_ns(base_ns + r * MS(100) + MS(4));
-        wait_taken(r, MS(4));
+        sleep_until_ns(base_ns + r * MS(100) + MS(4) + hog_shift_ns);
+        wait_taken(r, MS(4) + hog_shift_ns);
         if (first) uev(UEV_INJECT, r, 0);
         burn_us(15000);
     }
@@ -444,6 +444,8 @@ int main(int argc, char **argv)
     snprintf(n, sizeof n, "%s", basename(argv[0]));
     char *suffix = strstr(n, "_fixed");
     if (suffix && suffix[6] == '\0') { *suffix = '\0'; fixed = 1; }
+    suffix = strstr(n, "_lucky");          /* the bug is there but does not fire */
+    if (suffix && suffix[6] == '\0') *suffix = '\0';
     scenario_init("main", 100);
     if      (!strcmp(n, "h1_timeout"))    run_timeout();
     else if (!strcmp(n, "h2_condvar"))    run_condvar();

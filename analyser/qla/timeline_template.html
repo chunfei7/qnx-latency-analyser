@@ -61,6 +61,29 @@ aside h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
   font-size: 16px; font-weight: 600; line-height: 1.25;
 }
 .finding-head:hover { color: var(--focus); }
+.finding.near { border-left-style: dashed; }
+.tag { display: inline-block; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+       color: var(--inversion); border: 1px dashed var(--inversion); border-radius: 3px; padding: 0 5px; margin-bottom: 4px; }
+.spare { display: block; width: 100%; max-width: 320px; height: auto; margin: 2px 0 8px; }
+.spare text { font: 11px var(--font); fill: var(--ink-2); }
+.spare .pin { fill: var(--inversion); font-weight: 600; }
+dialog { border: 1px solid var(--rule); border-radius: 4px; padding: 0; color: var(--ink); background: var(--sheet);
+         max-width: min(1180px, 96vw); max-height: 90vh; font: inherit; }
+dialog::backdrop { background: rgba(27,39,51,.45); }
+.dlg-head { display: flex; align-items: baseline; gap: 16px; padding: 12px 16px; border-bottom: 1px solid var(--rule); position: sticky; top: 0; background: var(--sheet); }
+.dlg-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.dlg-head button { margin-left: auto; }
+.dlg-body { padding: 12px 16px 16px; }
+.dlg-body p { margin: 0 0 10px; max-width: 90ch; color: var(--ink-2); }
+table.risk { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+table.risk th { text-align: left; font-weight: 600; padding: 4px 10px 6px 0; border-bottom: 1px solid var(--ink-2); white-space: nowrap; }
+table.risk td { vertical-align: top; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--rule); }
+table.risk td small { display: block; color: var(--ink-2); font-size: 12.5px; }
+.score { display: inline-block; min-width: 30px; text-align: center; font-weight: 600; border-radius: 3px; padding: 1px 6px; }
+.score.red { background: #C3361F; color: #fff; }
+.score.amber { background: #E08A00; color: #fff; }
+.score.yellow { background: #F2D34A; color: var(--ink); }
+.n { font-weight: 600; }
 .who { margin: 4px 0 2px; }
 .lost { color: var(--ink-2); margin: 0 0 6px; }
 .chain { font-size: 13px; color: var(--ink-2); margin: 0 0 6px; overflow-wrap: anywhere; }
@@ -115,6 +138,7 @@ canvas.dragging { cursor: grabbing; }
   <div class="facts" id="facts"></div>
   <nav id="tracenav" aria-label="Traces" hidden></nav>
   <div class="tools">
+    <button id="riskbtn" title="Every timing weakness of this recording, scored" hidden>Risk table</button>
     <button id="zin" title="Zoom in (W)">Zoom in</button>
     <button id="zout" title="Zoom out (S)">Zoom out</button>
     <button id="fit" title="Show the whole trace (0)">Whole trace</button>
@@ -132,6 +156,10 @@ canvas.dragging { cursor: grabbing; }
   </section>
 </main>
 <div id="tip" role="tooltip"></div>
+<dialog id="riskdlg" aria-labelledby="riskh">
+  <div class="dlg-head"><h2 id="riskh">Timing risk table</h2><span class="hint" id="risksub"></span><button id="riskclose">Close</button></div>
+  <div class="dlg-body" id="riskbody"></div>
+</dialog>
 <script id="data" type="application/json">__DATA__</script>
 <script id="traces" type="application/json">__TRACES__</script>
 <script>
@@ -149,6 +177,8 @@ const CAT = {
   priority_inversion: ["a less important thread (inversion)", "#C3361F"],
   same_priority:      ["an equally important thread", "#B86E00"],
   round_robin:        ["round-robin sharing with equal threads", "#D9B26A"],
+  boosted:            ["a thread raised to its priority by a lock or a client", "#A9B7C6"],
+  exposed:            ["work it was waiting for, with nothing protecting it", "#C3361F"],
   higher_priority:    ["more important threads", "#8D99A6"],
   lower_priority:     ["a less important thread on another CPU", "#7B5EA7"],
   blocked:            ["waiting on something else", "#B9C2CC"],
@@ -157,7 +187,23 @@ const CAT = {
   other:              ["other", "#BBBBBB"],
 };
 const KIND_COLOR = { priority_inversion: CAT.priority_inversion[1], same_priority_starvation: CAT.same_priority[1],
-                     cannot_tell: "#56616F" };
+                     cannot_tell: "#56616F", near_miss: CAT.priority_inversion[1] };
+// "exposed" is drawn striped: it would be red if a thread had landed in it.
+const STRIPES = "repeating-linear-gradient(135deg,#C3361F 0 1.5px,rgba(195,54,31,.16) 1.5px 4.5px)";
+const cssPaint = cat => cat === "exposed" ? STRIPES : (CAT[cat] || CAT.other)[1];
+const stripePats = new Map();
+function paint(ctx, cat) {
+  if (cat !== "exposed") return (CAT[cat] || CAT.other)[1];
+  if (!stripePats.has(ctx)) {
+    const c = document.createElement("canvas"); c.width = c.height = 6;
+    const x = c.getContext("2d");
+    x.fillStyle = "rgba(195,54,31,0.16)"; x.fillRect(0, 0, 6, 6);
+    x.strokeStyle = "#C3361F"; x.lineWidth = 1.3;
+    x.beginPath(); x.moveTo(-1, 7); x.lineTo(7, -1); x.stroke();
+    stripePats.set(ctx, ctx.createPattern(c, "repeat"));
+  }
+  return stripePats.get(ctx);
+}
 const LOST = "rgba(195,54,31,0.20)";
 let HITS = [];                        // every explained delay: {f, o, row, start, end}
 const G = 190, ROW = 24, RULER = 28, STRIP = 22, LANE = 22;
@@ -193,6 +239,7 @@ function involvedRows() {
   const add = i => { if (i >= 0 && !order.includes(i)) order.push(i); };
   o.chain.forEach(add);
   o.pieces.forEach(p => { add(p[2]); });
+  (o.also || []).forEach(add);
   const blame = {};
   o.pieces.forEach(p => { if (p[4] >= 0) blame[p[4]] = (blame[p[4]] || 0) + (p[1] - p[0]); });
   Object.keys(blame).map(Number).sort((a, b) => blame[b] - blame[a]).forEach(add);
@@ -262,17 +309,19 @@ function drawTop() {
   ctx.fillText("Time since start", 10, 11);
   // explanation strip
   const sy = RULER;
-  ctx.fillText(sel ? "Why it was late" : "Pick a delay on the left", 10, sy + STRIP / 2);
+  const near = sel && D.findings[sel.f].kind === "near_miss";
+  ctx.fillText(sel ? (near ? "What the wait was made of" : "Why it was late") : "Pick a delay on the left", 10, sy + STRIP / 2);
   if (sel) {
     const o = D.findings[sel.f].occurrences[sel.o];
     for (const p of o.pieces) {
       const x0 = Math.max(X(p[0]), G), x1 = Math.min(X(p[1]), W);
       if (x1 <= G || x0 >= W) continue;
-      ctx.fillStyle = (CAT[p[3]] || CAT.other)[1];
+      ctx.fillStyle = paint(ctx, p[3]);
       ctx.fillRect(x0, sy + 3, Math.max(x1 - x0, 1), STRIP - 6);
     }
     ctx.strokeStyle = C.ink; ctx.lineWidth = 1;
     ctx.strokeRect(X(o.start) + 0.5, sy + 2.5, X(o.end) - X(o.start), STRIP - 5);
+    drawNoReturn(ctx, o, 14, h, true);
   }
   // CPU lanes
   D.cpus.forEach((flat, c) => {
@@ -310,7 +359,7 @@ function drawRows() {
 
   // the delay window
   if (occ) {
-    ctx.fillStyle = "rgba(15,111,222,0.06)";
+    ctx.fillStyle = D.findings[sel.f].kind === "near_miss" ? "rgba(195,54,31,0.07)" : "rgba(15,111,222,0.06)";
     ctx.fillRect(X(occ.start), 0, X(occ.end) - X(occ.start), h);
   }
   drawGaps(ctx, 0, h);
@@ -334,7 +383,9 @@ function drawRows() {
       if (hit.row !== i || hit.end < v0 || hit.start > v1) continue;
       const x0 = Math.max(X(hit.start), G), x1 = Math.min(X(hit.end), W);
       ctx.fillStyle = KIND_COLOR[D.findings[hit.f].kind] || (CAT[D.findings[hit.f].cause] || CAT.other)[1];
-      ctx.fillRect(x0, y + ROW - 3, Math.max(x1 - x0, 3), 2.5);
+      if (D.findings[hit.f].kind === "near_miss")          // dashed: it did not happen
+        for (let x = x0; x < Math.max(x1, x0 + 3); x += 6) ctx.fillRect(x, y + ROW - 3, Math.min(3.5, Math.max(x1, x0 + 3) - x), 2.5);
+      else ctx.fillRect(x0, y + ROW - 3, Math.max(x1 - x0, 3), 2.5);
     }
     // gutter label
     ctx.fillStyle = C.sheet; ctx.fillRect(0, y, G - 1, ROW);
@@ -351,6 +402,12 @@ function drawRows() {
       const color = (CAT[p[3]] || CAT.other)[1];
       const x0 = Math.max(X(p[0]), G), x1 = Math.min(X(p[1]), W);
       if (x1 <= G || x0 >= W) continue;
+      if (p[3] === "exposed" && p[2] in yOf) {             // unprotected work: striped over the whole bar
+        ctx.fillStyle = "rgba(249,250,251,0.72)"; ctx.fillRect(x0, yOf[p[2]] + 5, Math.max(x1 - x0, 1), ROW - 11);
+        ctx.fillStyle = paint(ctx, "exposed"); ctx.fillRect(x0, yOf[p[2]] + 5, Math.max(x1 - x0, 1), ROW - 11);
+        ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, yOf[p[2]] + 5.5, Math.max(x1 - x0 - 1, 1), ROW - 12);
+        continue;
+      }
       if (p[2] in yOf) { ctx.fillStyle = color; ctx.fillRect(x0, yOf[p[2]] + 1, Math.max(x1 - x0, 1), 3); }
       if (p[4] >= 0 && p[4] in yOf && p[3] !== "scheduling") {
         ctx.strokeStyle = color; ctx.lineWidth = 1.5;
@@ -367,8 +424,29 @@ function drawRows() {
       if (tw == null || !(waiter in yOf) || !(waker in yOf)) continue;
       arrow(ctx, X(tw), yOf[waker] + ROW / 2, yOf[waiter] + ROW / 2);
     }
+    drawNoReturn(ctx, occ, 0, h, false);
   }
   ctx.fillStyle = C.rule; ctx.fillRect(G - 1, 0, 1, h);
+}
+
+// A late job: one line where its deadline was already lost, one where the deadline passed.
+function drawNoReturn(ctx, o, y, h, labels) {
+  const nr = o.info && o.info.no_return; if (!nr) return;
+  const mark = (t, color, text, dashed, toLeft) => {
+    const x = X(t); if (x < G || x > W) return;
+    ctx.save();
+    ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.setLineDash(dashed ? [4, 3] : []);
+    ctx.beginPath(); ctx.moveTo(x + 0.5, y); ctx.lineTo(x + 0.5, h); ctx.stroke();
+    if (labels) {
+      ctx.font = "600 11.5px " + css("--font");
+      const w = ctx.measureText(text).width + 10, left = toLeft ? x - w > G : x + w + 2 > W;
+      ctx.fillStyle = color; ctx.fillRect(left ? x - w : x, y, w, 14);
+      ctx.fillStyle = "#fff"; ctx.textBaseline = "middle"; ctx.fillText(text, (left ? x - w : x) + 5, y + 7.5);
+    }
+    ctx.restore();
+  };
+  mark(o.start + o.info.deadline_us, C.ink2, "deadline", true, false);
+  mark(nr.lost_us, CAT.priority_inversion[1], nr.from_the_start ? "lost from the start" : "already lost here", false, !nr.from_the_start);
 }
 
 // Stretches where the kernel dropped events: nothing in them can be trusted.
@@ -496,7 +574,8 @@ function tip(cv, e) {
     const i = rowsShown[Math.floor(e.offsetY / ROW)];
     if (i == null) return hideTip();
     const hit = hitAt(i, t);
-    const late = hit ? "<br><b>" + (D.findings[hit.f].kind === "cannot_tell" ? "Delayed here, cause unknown" : "Delayed here")
+    const late = hit ? "<br><b>" + (D.findings[hit.f].kind === "cannot_tell" ? "Delayed here, cause unknown"
+      : D.findings[hit.f].kind === "near_miss" ? "A wait with nothing protecting it" : "Delayed here")
       + "</b> (" + fmt(hit.end - hit.start) + "). Click to see why." : "";
     const k = find(T[i].iv, 5, t); if (k < 0) return hideTip();
     const f = T[i].iv, s = f[k + 2];
@@ -528,10 +607,10 @@ function tip(cv, e) {
 // ---------- side panel ----------
 function legendRows(tot) {
   const sum = Object.values(tot).reduce((a, b) => a + b, 0) || 1;
-  const keys = Object.keys(tot).filter(k => tot[k] > 0).sort((a, b) => tot[b] - tot[a]);
+  const keys = Object.keys(tot).filter(k => tot[k] >= 1).sort((a, b) => tot[b] - tot[a]);
   return '<div class="bar">' + keys.map(k => '<span style="width:' + (tot[k] / sum * 100) + '%;background:'
-      + (CAT[k] || CAT.other)[1] + '"></span>').join("") + '</div><div class="legend">'
-    + keys.map(k => '<i style="background:' + (CAT[k] || CAT.other)[1] + '"></i><span>' + esc((CAT[k] || CAT.other)[0])
+      + cssPaint(k) + '"></span>').join("") + '</div><div class="legend">'
+    + keys.map(k => '<i style="background:' + cssPaint(k) + '"></i><span>' + esc((CAT[k] || CAT.other)[0])
       + '</span><span class="v">' + fmt(tot[k]) + '</span>').join("") + "</div>";
 }
 
@@ -547,18 +626,57 @@ function sideNotes() {
   if (D.twin_of)
     h += '<p class="note"><b>Fixed twin of <a href="#' + esc(D.twin_of) + '">' + esc(D.twin_of) + "</a>.</b> The same program "
       + "with the fix really applied: " + esc(D.fix_applied) + ".</p>";
+  if (D.lucky_of)
+    h += '<p class="note"><b>The bug of <a href="#' + esc(D.lucky_of) + '">' + esc(D.lucky_of) + "</a> is in this program too.</b> "
+      + "In this run the thread that sets it off did its work 40 ms later each round, so nothing was late.</p>";
+  if (D.lucky)
+    h += '<p class="note">The same program was also recorded in <a href="#' + esc(D.lucky) + '">a run where this bug did not happen</a>. '
+      + "The analyser still finds it there, as a near miss.</p>";
+  if (D.provoked_from) {
+    const p = D.provoked_from;
+    h += '<p class="note"><b>Made to happen on purpose.</b> This is <a href="#' + esc(p.name) + '">' + esc(p.name) + "</a> run again, "
+      + "started by our helper <code>qla_provoke</code>. The helper is busy for " + fmt(p.burst_us) + " at priority " + p.prio
+      + " each time " + esc(p.victim) + " waits. From the quiet recording, the analyser predicted a wait of about "
+      + fmt(p.predicted_us) + ".</p>";
+  }
   return h;
 }
 
 function renderSide() {
   const side = document.getElementById("side");
-  if (!D.findings.length) {
+  const nearList = D.findings.map((f, fi) => [f, fi]).filter(([f]) => f.kind === "near_miss");
+  const nearHtml = !nearList.length ? "" : "<h2>" + nearList.length + " near miss" + (nearList.length > 1 ? "es" : "") + "</h2>"
+    + nearList.map(([f, fi]) => {
+      const v = esc(f.victim.split("/").pop());
+      const occ = f.occurrences.map((o, oi) => '<button class="occ" data-f="' + fi + '" data-o="' + oi
+        + '" aria-pressed="false" title="Show this wait">' + (o.info.at_ms / 1000).toFixed(3) + " s</button>").join("");
+      return '<section class="finding near" id="f' + fi + '" style="--k:' + KIND_COLOR.near_miss + '">'
+        + '<span class="tag">not late, not protected</span>'
+        + '<button class="finding-head" data-f="' + fi + '">' + esc(f.title) + "</button>"
+        + '<p class="who">' + v + " waits for " + esc(f.low) + ", and nothing protects that wait</p>"
+        + '<p class="lost">' + f.count + (f.count > 1 ? " waits" : " wait") + " of about " + fmt(f.wait_us) + ". None was late in this recording.</p>"
+        + '<p class="chain">' + esc(f.chain).replace(/ -&gt; /g, " → ") + "</p>"
+        + '<div class="occs">' + occ + "</div>"
+        + '<div class="more"><div class="story" id="st' + fi + '" style="--k:' + KIND_COLOR.near_miss + '"></div>'
+        + '<div class="breakdown" id="bd' + fi + '"></div>'
+        + "<p><b>Why nothing protects it.</b> " + esc(f.why) + "</p>"
+        + "<p><b>Fix.</b> " + esc(f.fix) + "</p></div></section>";
+    }).join("");
+  const closeHtml = !(D.close_calls || []).length ? "" : "<h2>Close calls</h2>"
+    + D.close_calls.map(s => '<p class="note">' + esc(s) + "</p>").join("");
+  const wire = () => {
+    side.querySelectorAll(".finding-head[data-f]").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: 0 }));
+    side.querySelectorAll(".occ").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: +b.dataset.o }));
+  };
+  if (D.findings.length === nearList.length) {
     side.innerHTML = sideNotes() + "<h2>No latency problems found" + (D.gaps && D.gaps.length ? " in the complete parts" : "")
-      + '</h2><p class="empty">Every thread that waited was held up only by '
-      + "more important work, normal scheduling, or its own sleep. Zoom in to look at any thread's timeline.</p>";
+      + '</h2><p class="empty">' + (nearList.length ? "Nothing was late in this recording. But it was not all safe: see below."
+        : "Every thread that waited was held up only by more important work, normal scheduling, or its own sleep. "
+          + "Zoom in to look at any thread's timeline.") + "</p>" + nearHtml + closeHtml;
+    wire();
     return;
   }
-  const main = D.findings.map((f, fi) => [f, fi]).filter(([f]) => f.checked !== false);
+  const main = D.findings.map((f, fi) => [f, fi]).filter(([f]) => f.checked !== false && f.kind !== "near_miss");
   const unch = D.findings.map((f, fi) => [f, fi]).filter(([f]) => f.checked === false);
   const real = main.filter(([f]) => f.kind !== "cannot_tell").length, unsure = main.length - real;
   let chips = [];
@@ -595,10 +713,53 @@ function renderSide() {
         + (f.why ? "<p><b>Why.</b> " + esc(f.why) + "</p>" : "")
         + (f.fix ? "<p><b>Fix.</b> " + esc(f.fix) + "</p>" : "")
         + (f.whatif ? "<p><b>What if it were fixed.</b> " + esc(f.whatif) + "</p>" : "") + "</div></section>";
-    }).join("") + unchecked;
-  side.querySelectorAll(".finding-head").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: 0 }));
-  side.querySelectorAll(".occ").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: +b.dataset.o }));
+    }).join("") + nearHtml + closeHtml + unchecked;
+  wire();
 }
+
+// The spare time of a late job, as a small chart: flat while it works, falling while it waits.
+function spareChart(o) {
+  const nr = o.info.no_return, pts = nr.series_ms, dl = o.info.deadline_us / 1000;
+  const Wc = 320, Hc = 132, L = 40, Rm = 10, Tm = 16, B = 24;
+  const xmax = Math.max(pts[pts.length - 1][0], dl) * 1.04;
+  const ymax = Math.max(...pts.map(p => p[1]), 0.001), ymin = Math.min(...pts.map(p => p[1]), 0);
+  const x = v => L + v / xmax * (Wc - L - Rm), y = v => Tm + (ymax - v) / (ymax - ymin || 1) * (Hc - Tm - B);
+  const lostX = nr.from_the_start ? 0 : nr.lost_after_us / 1000;
+  const anchor = x(lostX) > Wc - 90 ? "end" : "start", dx = anchor === "end" ? -7 : 7;
+  return '<svg class="spare" viewBox="0 0 ' + Wc + " " + Hc + '" role="img" aria-label="Spare time of this job over time">'
+    + '<rect x="' + L + '" y="' + y(0) + '" width="' + (Wc - L - Rm) + '" height="' + Math.max(Hc - B - y(0), 0) + '" fill="rgba(195,54,31,.10)"/>'
+    + '<line x1="' + L + '" x2="' + (Wc - Rm) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="#1B2733" stroke-width="1"/>'
+    + '<line x1="' + x(dl) + '" x2="' + x(dl) + '" y1="' + Tm + '" y2="' + (Hc - B) + '" stroke="#4D5967" stroke-dasharray="4 3"/>'
+    + '<polyline fill="none" stroke="#24508F" stroke-width="2" stroke-linejoin="round" points="' + pts.map(p => x(p[0]).toFixed(1) + "," + y(p[1]).toFixed(1)).join(" ") + '"/>'
+    + '<circle cx="' + x(lostX) + '" cy="' + y(nr.from_the_start ? Math.min(pts[0][1], 0) : 0) + '" r="4.5" fill="#C3361F"/>'
+    + '<text class="pin" x="' + (x(lostX) + dx) + '" y="' + (y(0) - 7) + '" text-anchor="' + anchor + '">' + (nr.from_the_start ? "never had enough" : "lost here") + "</text>"
+    + '<text x="' + (L - 5) + '" y="' + (y(ymax) + 4) + '" text-anchor="end">' + ymax.toFixed(1) + "</text>"
+    + '<text x="' + (L - 5) + '" y="' + (y(0) + 4) + '" text-anchor="end">0</text>'
+    + (ymin < -0.05 ? '<text x="' + (L - 5) + '" y="' + (y(ymin) + 4) + '" text-anchor="end">' + ymin.toFixed(1) + "</text>" : "")
+    + '<text x="' + L + '" y="' + (Hc - 7) + '">release</text>'
+    + '<text x="' + (Wc - Rm) + '" y="' + (Hc - 7) + '" text-anchor="end">finished at ' + pts[pts.length - 1][0].toFixed(1) + " ms</text>"
+    + '<text x="' + (x(dl) + (x(dl) > Wc - 110 ? -5 : 5)) + '" y="' + (Hc - B - 5) + '" text-anchor="' + (x(dl) > Wc - 110 ? "end" : "start") + '">deadline, ' + dl.toFixed(1) + " ms</text>"
+    + '<text x="' + L + '" y="10">spare time left (ms)</text>'
+    + "</svg>";
+}
+
+function renderRisk() {
+  const rows = D.risk || [], btn = document.getElementById("riskbtn");
+  btn.hidden = !rows.length;
+  btn.textContent = "Risk table (" + rows.length + ")";
+  const words = { happening: "happening", waiting: "waiting to happen", close: "close call" };
+  const cell = (n, w) => '<td><span class="n">' + n + "</span><small>" + esc(w) + "</small></td>";
+  document.getElementById("risksub").textContent = "score = how bad × how often × how hidden, each from 1 to 3";
+  document.getElementById("riskbody").innerHTML =
+    '<table class="risk"><thead><tr><th>Score</th><th>Status</th><th>Weakness</th><th>Triggered by</th><th>How bad</th><th>How often</th><th>How hidden</th><th>Fix</th></tr></thead><tbody>'
+    + rows.map(r => '<tr><td><span class="score ' + r.colour + '">' + r.score + "</span></td><td>" + words[r.status] + "</td><td>" + esc(r.what)
+      + "<small>" + esc(r.who) + "</small></td><td>" + esc(r.trigger) + "</td>" + cell(r.bad, r.bad_words) + cell(r.often, r.often_words)
+      + cell(r.hidden, r.hidden_words) + "<td>" + esc(r.fix) + "</td></tr>").join("")
+    + "</tbody></table><p style=\"margin-top:12px\">Red is 12 or more, amber is 6 to 11, yellow is below 6. " + esc(D.risk_note || "") + "</p>";
+}
+document.getElementById("riskbtn").onclick = () => document.getElementById("riskdlg").showModal();
+document.getElementById("riskclose").onclick = () => document.getElementById("riskdlg").close();
+document.getElementById("riskdlg").addEventListener("click", e => { if (e.target.id === "riskdlg") e.target.close(); });
 
 function select(s) {
   sel = s; onlyInvolved = true;
@@ -616,8 +777,22 @@ function select(s) {
     else if (f.kind === "cannot_tell")
       h = "<p><b>Why was it late?</b> Cannot tell. The kernel dropped " + i.events_dropped
         + " trace events during this delay, so what the other threads did is not recorded. Any cause named here would be a guess.</p>";
-    else {
+    else if (f.kind === "near_miss") {
+      h = "<p><b>What could happen.</b> " + esc(f.what) + "</p>";
+      if (i.near_burst && f.candidate)
+        h += "<p><b>How close it was.</b> " + esc(f.candidate.name) + " started its next " + fmt(f.candidate.burst_us) + " of work "
+          + fmt(i.near_burst[2]) + (i.near_burst[3] ? " after this wait ended" : " before this wait began") + ". Both are on screen.</p>";
+      if (D.provoked) {
+        const g = D.provoked.measured_us, lo = Math.min(...g), hi = Math.max(...g);
+        h += "<p><b>We made it happen.</b> The program was run again with a helper that is busy for " + fmt(D.provoked.burst_us)
+          + " at priority " + D.provoked.prio + ' during each wait. Predicted wait: <span class="num">' + fmt(D.provoked.predicted_us) + "</span>. "
+          + (g.length ? 'Measured: <span class="num">' + fmt(lo) + " to " + fmt(hi) + "</span> over " + g.length + " waits. " : "")
+          + '<a href="#' + esc(D.provoked.name) + '">Open that recording</a></p>';
+      }
+    } else {
       h = "<p><b>Why was it late?</b> " + esc(i.story || "") + "</p>";
+      if (i.no_return)
+        h += "<p><b>When was it lost?</b> " + esc(i.no_return.sentence) + "</p>" + spareChart(o);
       if (i.predicted_us != null) {
         h += '<p><b>What if it were fixed?</b> Predicted: about <span class="num">' + fmt(i.predicted_us)
           + "</span> instead of " + fmt(o.end - o.start) + ".";
@@ -630,10 +805,12 @@ function select(s) {
       if (D.twin) h += '<p><a href="#' + esc(D.twin) + '">Open the recording of the fixed program</a></p>';
     }
     st.innerHTML = h;
-    bd.innerHTML = "<p><b>This occurrence.</b> " + fmt(o.end - o.start) + " from " + fmt(o.start) + ", split by cause:</p>" + legendRows(o.totals);
-    const pad = (o.end - o.start) * 0.18 + 50;
+    bd.innerHTML = "<p><b>" + (f.kind === "near_miss" ? "This wait." : "This occurrence.") + "</b> " + fmt(o.end - o.start) + " from " + fmt(o.start)
+      + (f.kind === "near_miss" ? ", and what it was made of:</p>" : ", split by cause:</p>") + legendRows(o.totals);
+    const nb = i.near_burst, a = nb ? Math.min(o.start, nb[0]) : o.start, b = nb ? Math.max(o.end, nb[1]) : o.end;
+    const pad = (b - a) * 0.18 + 50;
     relayout();
-    setView(o.start - pad, o.end + pad);
+    setView(a - pad, b + pad);
     scroller.scrollTop = 0;
   } else relayout();
 }
@@ -652,9 +829,12 @@ function boot(d) {
   document.getElementById("facts").innerHTML = "<span>" + fmt(D.duration) + " traced</span><span>" + D.cpus_n
     + " CPUs</span><span>" + D.events.toLocaleString() + " kernel events</span><span>" + N + " threads</span>"
     + (D.events_dropped ? '<span style="color:var(--inversion)">' + D.events_dropped.toLocaleString() + " events lost</span>" : "");
+  const home = D.provoked_from ? D.provoked_from.name : D.trace;      // the page this one is reached from
   document.querySelectorAll("#tracenav a").forEach(a => a.setAttribute("aria-current",
-    String(a.dataset.t === D.trace || a.dataset.t === D.twin_of)));
+    String(a.dataset.t === home || a.dataset.t === D.twin_of
+           || (!TRACES.some(t => t.name === home && !t.hidden) && (a.dataset.t === D.lucky_of || a.dataset.t + "_lucky" === home)))));
   renderSide();
+  renderRisk();
   relayout();
   if (D.findings.length) select({ f: 0, o: 0 });
 }
@@ -674,7 +854,7 @@ function route() {
 }
 if (TRACES.length) {
   const nav = document.getElementById("tracenav");
-  nav.innerHTML = TRACES.filter(t => !t.twin_of).map(t => '<a href="#' + esc(t.name) + '" data-t="' + esc(t.name) + '" title="'
+  nav.innerHTML = TRACES.filter(t => !t.twin_of && !t.hidden).map(t => '<a href="#' + esc(t.name) + '" data-t="' + esc(t.name) + '" title="'
     + esc(t.what) + '">' + esc(t.label) + "</a>").join("");
   nav.hidden = false;
 }
@@ -685,10 +865,11 @@ document.getElementById("key").innerHTML =
   + '<span><i class="sw" style="height:2px;background:' + C.wait + '"></i>blocked on another thread</span>'
   + '<span><i class="sw" style="height:1px;background:' + C.idle + '"></i>sleeping or idle</span>'
   + '<span><i class="sw" style="height:3px;background:' + CAT.priority_inversion[1] + '"></i>a delay: click it to see why</span>'
+  + '<span><i class="sw" style="background:' + STRIPES + '"></i>work with nothing protecting it</span>'
   + '<span class="hint">Drag to pan. Ctrl+scroll or W/S to zoom.</span>';
 
 if (D) boot(D);
-else { window.addEventListener("hashchange", route); route(); }
+else { window.addEventListener("hashchange", () => { document.getElementById("riskdlg").close(); route(); }); route(); }
 </script>
 </body>
 </html>

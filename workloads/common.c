@@ -16,6 +16,8 @@
 #include <sys/procmgr.h>
 
 static uint64_t cycles_per_sec;
+uint64_t hog_shift_ns;
+extern char *__progname;
 
 void uev(int code, int a, int b)
 {
@@ -128,6 +130,9 @@ void scenario_init(const char *name, int scenario)
      * power. Our scenarios need threads to wake in a known order, so make
      * sure the tolerance is zero: every sleep ends on the first tick. */
     uint64_t zero = 0, old = 0;
+    size_t len = strlen(__progname);
+    if (len > 6 && strcmp(__progname + len - 6, "_lucky") == 0)
+        hog_shift_ns = MS(40);
     procmgr_timer_tolerance(0, NULL, &old);
     if (procmgr_timer_tolerance(0, &zero, NULL) == -1) perror("procmgr_timer_tolerance");
     struct _clockperiod cp;

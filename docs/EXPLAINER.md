@@ -1,7 +1,8 @@
 # How the analyser works, step by step
 
-This is the plain-language version, written to be said out loud in the demo
-video. Each step says what we did, why, and how we know it is right.
+This is the plain-language walkthrough. Each step says what we did, why, and
+how we know it is right. Words that may be new are explained in the glossary
+at the end.
 
 ## 0. The problem
 
@@ -10,13 +11,16 @@ within 10 ms is broken if it answers in 20 ms, even if the answer is right.
 
 QNX can record everything the kernel does into a trace: every time a thread
 starts running, stops, waits for a lock, or sends a message. A few seconds of
-trace is tens of thousands of events. Momentics System Profiler can show them
-on a timeline, but a person still has to stare at it and work out *why*
-something was late. That is slow and needs an expert.
+trace is tens of thousands of events. QNX's Momentics System Profiler shows
+them on a timeline. Working out *why* something was late from that picture is
+still a job for a person, and it takes experience and time.
 
 **Our tool reads the raw trace and says, in words, why a thread was late, who
 caused it, and how to fix it**, with every microsecond of the delay accounted
-for.
+for. It also does three things a picture cannot: it finds delays that have
+not happened yet and proves them (section 17), it marks the moment a deadline
+was lost (section 18), and it sorts every weakness into one risk table
+(section 19).
 
 ## 1. Plant bugs we know the answer to
 
@@ -43,6 +47,17 @@ mutex, and so on). A twin has two jobs. It must come out clean, which tests
 for false alarms on code that looks almost the same as the bug. And it is
 the real answer to "what if it were fixed?" (section 13). That makes 21
 programs: 9 with a bug, 9 fixed twins and 3 that were healthy from the start.
+
+One more program is for showing: `demo_drone` is the first bug again with the
+threads named like a real device (`motor_control`, `flight_recorder`,
+`video_encoder`), so that the report reads like a story. Its `motor_control`
+also has a deadline: each round must be done within 10 ms. It is not a real
+drone, and it is not part of the grading.
+
+For the near-miss detector (section 17) eight of the buggy programs also
+exist as a `_lucky` version. It is the same program with the same bug, but
+the thread that sets the bug off does its work 40 ms later in each round,
+when nobody is waiting. Nothing is late in those runs.
 
 For inversions and starvation the analyser never reads the markers: it works
 from the kernel's thread events alone, and the stopwatch is used only to
@@ -92,7 +107,7 @@ Is this trick really right? We checked it against something the analyser
 never looks at: the kernel-call events in the same trace. If L truly woke H
 from a semaphore wait, then at that instant L must be in the middle of the
 `SyncSemPost` kernel call; for a mutex, `SyncMutexUnlock`; for a message,
-`MsgReply`. Across all eleven traces, all 649 wake-ups by ordinary threads
+`MsgReply`. Across all 21 recordings, all 1,247 wake-ups by ordinary threads
 were inside exactly the matching call (`docs/WAKERS.md`).
 
 ## 5. Explain every microsecond
@@ -113,7 +128,13 @@ the victim's:
 
 * someone *more* important ran: **higher priority**, normal and fine
 * someone *equally* important ran and is `SCHED_FIFO` (keeps the CPU until
-  it blocks): **same priority**, starvation
+  it blocks): **same priority**. It is reported as starvation when that
+  thread kept the CPU for more than 4 ms in one go. 4 ms is one turn under
+  round-robin, so anything shorter would have happened with round-robin too
+* someone who is normally *less* important ran, but had been **raised** to
+  the victim's priority for a while, by a lock it holds or by a client it is
+  serving: that is QNX's protection against inversion doing its job, and it
+  is not reported (section 15)
 * someone *equally* important ran and is round-robin (takes turns in 4 ms
   slices): **round-robin sharing**, by design and not reported
 * someone *less* important ran while a thread we were waiting on wanted the
@@ -160,18 +181,24 @@ than each one shows.
    prediction is compared with the fixed twin, really run. Section 13.
 7. **What does it do with a damaged trace?** (`docs/LOSS.md`) 1,234 copies
    of the recordings were damaged on purpose. Section 14.
+8. **Do its warnings come true?** (`docs/NEARMISS.md`) Each near miss it
+   reports was then made to happen on QNX, and the wait it predicted was
+   compared with the wait that was measured. Section 17.
 
-Unit tests (24) on tiny hand-made traces check each rule on its own: the
+Unit tests (51) on tiny hand-made traces check each rule on its own: the
 waker is found, a higher-priority thread is not called an inversion,
 `pthread_join` is not followed, a two-server message chain is followed to the
 end, round-robin sharing is not starvation, a timeout has no waker, hogs on
-two CPUs are both named, a delay that touches lost data is not explained.
+two CPUs are both named, a delay that touches lost data is not explained,
+a thread raised by a lock is not blamed for starvation, the trace recorder
+is not listed as a victim, lost data never gives a clean pass, a wait with no
+protection is a near miss and a protected one is not, a deadline is lost
+when the spare time runs out, and the risk scores multiply as stated.
 
-**What we could not do.** The plan was to compare against Momentics System
-Profiler. The Linux Momentics package is not part of our QNX licence, so
-that comparison was not possible. Checks 3 and 4 are what we did instead.
+A side-by-side comparison with Momentics System Profiler is not part of this
+work. Checks 3 and 4 are the independent checks instead.
 
-## 8. Try to break it (a good story for the video)
+## 8. Try to break it
 
 The five `w*` programs were written together with the analyser. Passing them
 only shows it handles the cases its author thought of. So afterwards we
@@ -261,18 +288,24 @@ things that 66 recordings had not:
   host paused the VM: we were running the analysis on the host at the same
   time. The grader accepts an extra finding only when the stopwatch confirms
   it, and lists it under "real but not planted".
-* **One false alarm.** In one of the ten repeats of `h4_smp_fixed` the
-  analyser reported that hog 1 waited 2 ms behind hog 2. It is true: with
-  the fix, the low-priority thread borrows priority 30 and takes one CPU,
-  so for a moment the two equal-priority FIFO hogs have one CPU between
-  them. But nobody planted it, the program is listed as healthy, and a hog
-  waiting is not a problem anyone cares about. By our own strict rule that
-  is a false positive, and we count it as one.
+* **One false alarm, and how it went away.** In one of the ten repeats of
+  `h4_smp_fixed` the analyser reported that hog 1 waited 2 ms behind hog 2.
+  It was true: with the fix, the low-priority thread borrows priority 30
+  and takes one CPU, so for a moment the two equal-priority FIFO hogs have
+  one CPU between them. But nobody planted it, the program is listed as
+  healthy, and a hog waiting 2 ms is not a problem. By our strict rule that
+  is a false positive, and the grader counted it as one.
+
+  The rule was too eager, and we changed it: equal-priority starvation is
+  now reported only when one thread holds the CPU for more than 4 ms in one
+  go (section 15). A 2 ms wait no longer counts. This rule was changed
+  after the false alarm was seen, so the clean score below shows a corrected
+  rule. It is not a prediction that came true.
 
 **Final score over 231 recordings:** every planted bug found every time it
 fired (all 695 planted delays in the repeats), with the right culprit and chain.
-Of the 132 recordings of healthy or fixed programs, 131 report nothing and
-one has the false alarm above (`docs/REPEATS.md`).
+All 132 recordings of healthy or fixed programs report nothing
+(`docs/REPEATS.md`).
 
 ## 10. What it does not do
 
@@ -292,7 +325,23 @@ one has the false alarm above (`docs/REPEATS.md`).
 * If the trace lost the very event that begins a wait, that wait cannot be
   listed at all (section 14). The warning at the top of the report still
   says the trace is incomplete.
-* One false alarm in 132 recordings of healthy programs (section 9).
+* It does not look for deadlocks (threads waiting for each other for ever).
+* A more important thread using the CPU is never called a bug on its own.
+  To the kernel that is correct. The tool reports it only as the reason for
+  a missed deadline, and only when the program marks its deadlines.
+* An inversion is reported when it cost at least 0.5 ms and at least a
+  twentieth of the wait. Smaller ones are left out.
+* Delays of the trace recorder itself (`tracelogger`) are not listed unless
+  asked for (section 16).
+* A near miss can only be found in a wait that is in the recording. A lock
+  that was never waited for during the recording stays unseen.
+* The prediction for a near miss adds the busy time of one thread to the
+  wait. It does not replay the scheduler, and on two CPUs a thread on each is
+  needed to hold the low thread up.
+* The point of no return is worked out afterwards, from the work the job
+  really did. It is an explanation of a recording, not a forecast.
+* The risk table is a first draft from one recording. It is not a safety
+  analysis and it certifies nothing.
 * Tested on QNX 8.0 x86_64 in QEMU with 2 CPUs. Not yet on real hardware.
 
 ## 11. See it: the interactive timeline
@@ -316,6 +365,16 @@ one and the side panel answers in plain sentences: why this one was late
 (section 12), how long it would have taken with the fix, and what the fixed
 program really measured (section 13), with a link to the fixed recording.
 Stretches where the trace lost data are greyed out (section 14).
+
+Three more things are on the page:
+
+* **Near misses** have their own cards, marked "not late, not protected".
+  The work that nothing protected is drawn striped in red, and the thread
+  that could have landed on it is kept on screen (section 17).
+* **A late job** gets two lines on the timeline, "already lost here" and
+  "deadline", and a small chart of its spare time running down to zero
+  (section 18).
+* **The risk table** opens from a button at the top (section 19).
 
 ## 12. "Why was I late?" in one sentence
 
@@ -349,7 +408,7 @@ claim for every delay, from the buggy recording alone:
 * **A job that was late through its own work:** no priority or lock change
   can help, and the analyser says so, with how much work must be cut.
 
-Then we checked the claim the only honest way: **we applied the fix and ran
+Then we checked the claim directly: **we applied the fix and ran
 the program again.** Every bug has a fixed twin that times itself, and each
 prediction is compared with the twin's stopwatch for the same round or the
 same job number, over 11 pairs of recordings.
@@ -393,7 +452,7 @@ before the note and the note itself. Then:
   missing, and no culprit;
 * a wait that touches a gap and looks fine is **not cleared**. It is listed
   as "could not be checked", because one lost event is enough to hide a
-  real inversion (we found this the hard way, below);
+  real inversion (the test below shows how);
 * a late job whose start marker is lost is rebuilt from its end marker,
   which carries the job's own stopwatch time;
 * everything away from the gaps is reported as usual, and the report starts
@@ -413,12 +472,12 @@ before the note and the note itself. Then:
 
 | | With the check | Without it |
 |---|---|---|
-| Wrong answers (a cause is named and it is not the true one) | **0** | 98, in 43 copies |
-| Honest "cannot tell" | 725 | 0 |
-| Delays that vanished with no warning | 0 | 191 |
+| Wrong answers (a cause is named and it is not the true one) | **0** | 95, in 40 copies |
+| Honest "cannot tell" | 693 | 0 |
+| Delays that vanished with no warning | 0 | 193 |
 | Delays not listed because the event that starts them was deleted | 38 | (counted above) |
 
-Being careful has a price: 230 of the 725 "cannot tell"s would have come
+Being careful has a price: 230 of the 693 "cannot tell"s would have come
 out right anyway. We think that is the right trade for a tool whose answers
 people act on.
 
@@ -430,7 +489,223 @@ thread's stale state after a gap made it look pinned to one CPU, so only
 one hog was named. Stretches that touch a gap are no longer used as
 evidence for pinning.
 
+## 15. Three rules that keep healthy programs quiet
+
+A tool that raises false alarms gets switched off. Three rules exist only to
+keep the report empty when nothing is wrong. Each has a unit test.
+
+1. **A thread raised by a lock is doing its job.** One way to prevent
+   inversion is a "priority ceiling": while a thread holds the lock, it runs
+   at the priority of the most important thread that uses that lock. Seen
+   from outside, a thread at the victim's priority is holding the CPU. That
+   looks like equal-priority starvation, and it is the opposite: it is the
+   protection working. A thread that is above its own usual priority is not
+   blamed for that.
+2. **Short turns are not starvation.** Equal-priority threads often wait a
+   millisecond or two behind each other. Starvation is reported only when
+   one thread holds the CPU for more than 4 ms in one go. That is one turn
+   under round-robin on QNX, so anything shorter would have happened under
+   round-robin too.
+3. **A sliver is not the cause.** A thread can be stuck for 1,500 ms for
+   some other reason, with one millisecond of priority inversion somewhere
+   in the middle. Calling that "priority inversion" would send the reader
+   the wrong way. An inversion must be at least a twentieth of the wait to
+   be named as its cause.
+
+## 16. A yes or no for a build, and the recorder itself
+
+Two small things make the tool usable outside a demo.
+
+**Pass or fail.** `qla recording.jsonl.gz --check` prints one line per
+problem and ends with an exit code a build script can test: 0 means nothing
+found, 1 means a root cause was found, 3 means nothing was found but the
+recording lost data, so it is not a clean pass. A tool that said "pass" on a
+recording with holes in it would be worse than no tool.
+
+**The recorder is not the patient.** `tracelogger`, the program that makes
+the recording, runs at low priority so that it does not disturb the system.
+That means it often waits behind the programs it is recording. In 7 of our
+21 programs the report listed "tracelogger was starved". True, and useless:
+that delay exists only because we were measuring. The recorder's own delays
+are now left out of the report, with one line saying how many
+(`--include-recorder` shows them). If the recorder ever delays *your*
+threads, it is still named as the culprit.
+
+## 17. The delay that has not happened yet
+
+In 1997 the Mars Pathfinder lander kept restarting itself on Mars. The cause
+was a priority inversion. The engineers later said that one or two such
+restarts had happened in the months of testing before launch. They could not
+be repeated or explained, so the team moved on. The bug was in the program
+the whole time. It only needed three threads to line up in one unlucky way.
+
+Every check so far is about a delay that is in the recording. This part is
+about that other kind: the bug that is in the program and did not fire while
+we were recording.
+
+**The rule.** An important thread H waits for another thread L. While H
+waits, L is doing the work H is waiting for. Look at the priority L has
+during that work:
+
+* L runs at H's priority. QNX lent it H's priority (a mutex with priority
+  inheritance, or a server working for its client). Nothing can get in
+  between. Safe.
+* L still runs at its own, lower priority. Nothing protects it. Any thread
+  with a priority between the two that becomes busy at that moment takes the
+  CPU from L, and H waits that much longer. H was on time only because no
+  such thread happened to be busy just then. That is a **near miss**.
+
+For the drone, in a run where nothing was late, the report says:
+
+> motor_control (priority 30) waits for flight_recorder (priority 10) through
+> a semaphore. Any thread with a priority from 11 to 29 that is busy at that
+> moment takes the CPU from flight_recorder. video_encoder (priority 20)
+> works for up to 15.8 ms at a time. Here the closest it came was 38 ms after
+> a wait. If it lands in one, motor_control waits about 19.6 ms. Its jobs had
+> as little as 2.8 ms to spare, so that job would finish about 13 ms after
+> its 10 ms deadline.
+
+**What it predicts.** A thread in that band that is busy for B ms during the
+wait makes the wait B ms longer. So the new wait is the wait seen in the
+quiet recording plus B. The detector takes B from the threads that are
+already in the recording: the longest stretch of work each one did.
+
+**A warning is only worth something if it comes true. So we made it happen**
+(`docs/NEARMISS.md`), in two ways.
+
+1. *With a thread that was not there.* `qla_provoke` is a small program for
+   QNX (`workloads/qla_provoke.c`). It starts the program under test and
+   watches its threads. Each time the important thread is waiting for the
+   low one, it is busy for 5 ms at a priority inside the band. The detector
+   prints the arguments for it, so nothing is typed in by hand. Ten quiet
+   recordings, six provoked runs each: **291 of 300 predicted waits were
+   within 1 ms of the wait that was then measured.** For the drone the
+   prediction was 8.7 ms and the provoked runs measured 8.4 to
+   9.6 ms.
+2. *With the program's own thread.* The detector names the thread that could
+   land in the wait and takes its longest stretch of work. The original
+   buggy program is exactly that case, and we already had its recordings.
+   **361 of 385 predictions were within 1 ms.**
+
+The drone gives one more check. Its `motor_control` has a 10 ms deadline, and
+in the quiet run its jobs had 2.8 ms to spare. Five more milliseconds of
+waiting is more than that, so the detector predicted a missed deadline.
+In the provoked runs **30 of 30 jobs missed it.**
+
+**False alarms.** In the 111 recordings of our healthy programs that are
+protected (a mutex with priority inheritance, or a server that takes on its
+client's priority) the detector reported nothing.
+
+**It also flagged two programs we had listed as fixed.** `h2_condvar_fixed`
+and `h7_mq_fixed` run the low thread at priority 25, above the one busy
+thread in the program (priority 20). The important thread is at 30. The
+detector reported, in all 22 recordings of the two, that priorities 26 to 29
+can still get in between. We provoked that too, and it happened as
+predicted. Raising a priority narrowed the gap. It did not close it.
+
+**What it cannot know.** With a semaphore, a condition variable or a message
+queue, the recording does not say whether L "holds a lock" or "will hand
+over data". The detector only claims that H's timing depends on L, which is
+true in both cases. And when the weak spot did turn into a real inversion
+in the recording, it is a root cause, and the ordinary report has it.
+
+In a build, `qla recording.jsonl.gz --check` prints a near miss as a `RISK`
+line and still passes. With `--strict` a near miss fails the build.
+
+## 18. The point of no return
+
+A late job is usually described by one number: how late it finished. That
+hides when things went wrong. Think of a train connection. You see the train
+leave at 10:00, but you had already missed it at 9:53, when you were still
+stuck in traffic too far away to make it.
+
+A job has a deadline and some work of its own to do. At any instant it has
+some **spare time**:
+
+    spare time = time until the deadline - work it still has to do
+
+While the job is working, its spare time stays the same. While it waits for
+anything, its spare time runs down. The instant it reaches zero is the
+**point of no return**. From then on the deadline cannot be met, even if the
+job got the CPU at once and kept it. For the drone:
+
+> Job 2: The deadline passed 10.0 ms after the job's release, but it was
+> already lost at 6.7 ms: with 3.3 ms of work still to do, it could not have
+> finished in time even with the CPU to itself. At that moment video_encoder
+> (priority 20), a less important thread, was holding up work the job was
+> waiting for.
+
+**Why it matters.** One number hides when things went wrong. Early delays
+only eat spare time, and the job can still be saved. The report names what
+was happening at the point of no return. If something else had used up most
+of the spare time before that, it names that too.
+
+Two special cases:
+
+* **Lost before it began.** If the job's own work is longer than its
+  deadline, it never had any spare time. The report says so, and says that
+  no change of priority can save it (`w4_deadline_miss`).
+* **Still finishing the last job.** Time a thread spends on an earlier job
+  that was already late is not this job's work. It counts as waiting.
+
+"Work it still has to do" is taken from the recording afterwards: it is the
+CPU time the job really used from that instant until it finished.
+
+The same sum for jobs that were on time gives their **margin**: the spare
+time left at the finish. A thread whose closest job had less than a quarter
+of its deadline left is listed as a **close call**.
+
+## 19. One table for every weakness
+
+Car makers list the ways a part can fail and give each one three scores: how
+bad it is, how often it happens, and how hard it is to notice before it does
+harm. The three are multiplied, and the highest numbers are fixed first. The
+method is called FMEA (failure mode and effects analysis).
+
+`qla recording.jsonl.gz --risk` drafts the timing rows of such a table from
+a real recording. A row is a root cause that is happening, a near miss that
+is waiting to happen, or a close call. Each score is 1, 2 or 3:
+
+| Score | 1 | 2 | 3 |
+|---|---|---|---|
+| **How bad** (a wait) | less than 1.5 times as long as needed | 1.5 times or more | 3 times or more, or a deadline would be missed |
+| **How bad** (a late job) | late by less than a tenth of the deadline | by a tenth or more | by half or more |
+| **How bad** (a close call) | a tenth of the deadline or more was left | less than a tenth was left | |
+| **How often** (a wait that is happening) | less than once in 10 seconds | less than once a second | once a second or more |
+| **How often** (late jobs, close calls) | under 1% of the jobs | 1% or more | 10% or more |
+| **How often** (waiting to happen) | the unprotected moment is open under 1% of the time | 1% or more | 10% or more |
+| **How hidden** | shows in any test run | shows in some jobs only, or one slower run would show it | did not show at all: a test of this recording passes |
+
+Score = how bad x how often x how hidden. 12 or more is red, 6 to 11 is
+amber, less is yellow.
+
+A weakness that hides scores higher than one that any test would catch. That
+is on purpose: the hidden one is the one that gets shipped. For the drone's
+quiet run the one row is red with 18 points (bad 3, often 2, hidden 3), even
+though nothing was late in that recording.
+
+The rules are simple so that a reader can check every number. **The table is
+a starting point for an engineer. It is not a safety analysis and it
+certifies nothing**: it only knows what one recording shows.
+
 ## Glossary
+
+* **Near miss**: a wait that was on time in this recording, with nothing
+  protecting it from getting longer.
+* **Spare time**: the time until a job's deadline, minus the work the job
+  still has to do.
+* **Point of no return**: the instant a job's spare time reaches zero.
+* **Close call**: a job that met its deadline with little time to spare.
+* **Thread**: one task inside a program. A system runs many at once.
+* **CPU**: the processor. A thread is running on one, or waiting.
+* **Kernel**: the core of the operating system. It decides which thread
+  runs on which CPU.
+* **Trace** (a `.kev` file): a recording of everything the kernel did.
+* **Lock**: a way for threads to take turns with shared data. One holds it,
+  the others wait. A **mutex** is a lock with an owner. A **semaphore** is
+  a counter with no owner. A **condition variable** and a **message queue**
+  are ways to wait for another thread to hand something over.
+* **Deadline**: the time by which a piece of work must be finished.
 
 * **Priority**: a number (higher = more important). The QNX scheduler always
   runs the highest-priority READY thread.
@@ -442,3 +717,8 @@ evidence for pinning.
   to the waiter's priority. Semaphores have no owner, so they do not get it.
 * **Priority float**: QNX's message-passing version of the same idea: the
   server runs at the client's priority. `_NTO_CHF_FIXED_PRIORITY` turns it off.
+* **Priority ceiling**: another fix for mutexes: whoever holds the lock runs
+  at the priority of the most important thread that ever uses it.
+* **Round-robin** (`SCHED_RR`): threads of equal priority take turns. On
+  QNX one turn (a "timeslice") is 4 ms.
+* **Deadlock**: two threads each wait for the other, so neither ever runs.

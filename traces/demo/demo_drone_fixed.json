@@ -1,0 +1,8 @@
+{
+ "workload": "demo_drone_fixed",
+ "twin_of": "demo_drone",
+ "planted": "nothing: the same threads and work as demo_drone, with the bug corrected (the semaphore is replaced by a mutex, which lends motor_control's priority to flight_recorder)",
+ "fix_applied": "the semaphore is replaced by a mutex, which lends motor_control's priority to flight_recorder",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from demo_drone is checked against."
+}

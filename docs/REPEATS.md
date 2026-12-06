@@ -10,7 +10,7 @@ Each workload was captured 10 more times, each a fresh run on the QNX VM, and ev
 | h3_mutex_none | priority inversion by M_hog | 10/10 | 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5 | 18 | 15086-15802 | 0 | 0 |
 | h3_mutex_none_fixed | none (healthy) | 10/10 | - | - | - | 0 | 0 |
 | h4_smp | priority inversion by M_hog and M_hog2 | 10/10 | 5/5, 5/5, 4/4, 5/5, 4/4, 4/4, 4/4, 5/5, 5/5, 4/4 | 105 | 14903-16182 | 0 | 0 |
-| h4_smp_fixed | none (healthy) | 9/10 | - | - | - | 0 | 1 |
+| h4_smp_fixed | none (healthy) | 10/10 | - | - | - | 0 | 0 |
 | h5_rr | none (healthy) | 10/10 | - | - | - | 0 | 0 |
 | h6_mixed | priority inversion by M_hog | 10/10 | 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5, 5/5 | 43 | 15051-17724 | 0 | 0 |
 | h6_mixed_fixed | none (healthy) | 10/10 | - | - | - | 0 | 0 |

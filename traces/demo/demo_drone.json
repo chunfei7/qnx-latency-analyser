@@ -1,0 +1,5 @@
+{"workload": "demo_drone",
+ "planted": "motor_control (prio 30) waits on a semaphore held by flight_recorder (prio 10) while video_encoder (prio 20) burns 15 ms of CPU, 5 rounds",
+ "expect": [{"kind": "priority_inversion", "victim": "motor_control", "culprit": "video_encoder", "holder": "flight_recorder",
+             "count": "measured", "fired_wait_us": 10000, "culprit_cpu_us": 15000}],
+ "notes": "A round counts as 'the bug fired' when motor_control's own stopwatch (WAIT_END) shows a wait over 10 ms. Without the bug it waits about 4 ms for the rest of the 6 ms critical section; with it, about 4 + 15 ms. After the lock motor_control does 3 ms of work of its own, and each round has a 10 ms deadline, so the same 5 rounds are also reported as missed deadlines."}

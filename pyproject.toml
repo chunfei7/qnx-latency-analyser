@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qnx-latency-analyser"
+version = "1.0.0"
+description = "Finds why a thread on QNX 8.0 was late, from a kernel trace"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+qla = "qla.__main__:main"
+qla-timeline = "qla.timeline:main"
+
+[tool.setuptools]
+package-dir = {"" = "analyser"}
+packages = ["qla"]
+
+[tool.setuptools.package-data]
+qla = ["*.html"]

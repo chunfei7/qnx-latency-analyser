@@ -165,6 +165,20 @@ class Model:
                 yield sp, s, e
             i += 1
 
+    def base_prio(self, key) -> int | None:
+        """The thread's own priority: the lowest it is ever seen at.
+
+        A thread seen above this was raised for a while by something else: a
+        mutex with priority inheritance or a priority ceiling, or a client
+        whose message it is serving (QNX servers run at the client's priority).
+        """
+        cache = self.__dict__.setdefault("_base_prio", {})
+        if key not in cache:
+            tl = self.threads.get(key)
+            prios = [iv.prio for iv in (tl.intervals if tl else []) if iv.prio is not None]
+            cache[key] = min(prios) if prios else None
+        return cache[key]
+
     def prio_at(self, key, t) -> int | None:
         tl = self.threads.get(key)
         if not tl:

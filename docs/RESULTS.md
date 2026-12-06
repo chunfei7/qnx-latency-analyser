@@ -37,10 +37,4 @@ For deadline misses the analyser needs the program's job markers to know each de
 
 ## Reported outside the workload process (not graded)
 
-- h1_timeout: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but B_worker, at the same priority, kept the CPU.
-- h3_mutex_none: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
-- h4_smp: Starved by an equal-priority thread, victim tracelogger/tid4 - tid4 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
-- h6_mixed: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
-- h7_mq: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_producer, at the same priority, kept the CPU.
-- w1_sem_inversion: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
-- w2_msg_chain: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but srvB, at the same priority, kept the CPU.
+- none

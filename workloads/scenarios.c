@@ -44,6 +44,16 @@ static uint64_t base_ns;  /* time zero of the current scenario */
 static sem_t inv_sem;
 static pthread_mutex_t inv_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int inv_fixed;
+static const char *inv_names[3] = { "L_logger", "H_control", "M_hog" };
+
+/* Same scenario under other thread names (used by demo_drone.c). */
+void name_sem_inversion(const char *low, const char *high, const char *medium)
+{
+    inv_names[0] = low; inv_names[1] = high; inv_names[2] = medium;
+}
+
+static unsigned inv_deadline_us;        /* 0: the high thread does not mark jobs */
+void deadline_sem_inversion(unsigned us) { inv_deadline_us = us; }
 
 static void inv_lock(void)   { if (inv_fixed) pthread_mutex_lock(&inv_mutex);   else sem_wait(&inv_sem); }
 static void inv_unlock(void) { if (inv_fixed) pthread_mutex_unlock(&inv_mutex); else sem_post(&inv_sem); }
@@ -80,9 +90,11 @@ static void *inv_low(void *arg)
 static void *inv_high(void *arg)
 {
     (void)arg;
+    if (inv_deadline_us) uev(UEV_TASK_INFO, 100000, (int)inv_deadline_us);
     for (int r = 0; r < ROUNDS; r++) {
         sleep_until_ns(base_ns + r * MS(100) + MS(2));
         inv_wait_for_lock_taken(r, MS(2));
+        if (inv_deadline_us) uev(UEV_JOB_BEGIN, r, 0);      /* the job is released now */
         uev(UEV_WAIT_BEGIN, r, inv_fixed ? WAIT_MUTEX : WAIT_SEM);
         uint64_t t0 = now_ns();
         inv_lock();
@@ -90,6 +102,10 @@ static void *inv_high(void *arg)
         uev(UEV_WAIT_END, r, (int)(waited / 1000));
         burn_us(200);
         inv_unlock();
+        if (inv_deadline_us) {
+            burn_us(3000);                                  /* the job's own work */
+            uev(UEV_JOB_END, r, (int)((now_ns() - t0) / 1000));
+        }
     }
     return NULL;
 }
@@ -98,8 +114,8 @@ static void *inv_medium(void *arg)
 {
     (void)arg;
     for (int r = 0; r < ROUNDS; r++) {
-        sleep_until_ns(base_ns + r * MS(100) + MS(4));
-        inv_wait_for_lock_taken(r, MS(4));
+        sleep_until_ns(base_ns + r * MS(100) + MS(4) + hog_shift_ns);
+        inv_wait_for_lock_taken(r, MS(4) + hog_shift_ns);
         uev(UEV_INJECT, r, SCEN_SEM_INVERSION);
         burn_us(15000);                /* 15 ms of unrelated CPU work */
     }
@@ -113,9 +129,9 @@ void run_sem_inversion(int fixed)
     inv_taken = -1;
     base_ns = now_ns() + MS(20);
     pthread_t t[3];
-    t[0] = spawn(inv_low,    NULL, "L_logger",  10);
-    t[1] = spawn(inv_high,   NULL, "H_control", 30);
-    t[2] = spawn(inv_medium, NULL, "M_hog",     20);
+    t[0] = spawn(inv_low,    NULL, inv_names[0], 10);
+    t[1] = spawn(inv_high,   NULL, inv_names[1], 30);
+    t[2] = spawn(inv_medium, NULL, inv_names[2], 20);
     for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
     sem_destroy(&inv_sem);
 }
@@ -193,7 +209,7 @@ static void *chain_hog(void *arg)
 {
     (void)arg;
     for (int r = 0; r < ROUNDS; r++) {
-        sleep_until_ns(base_ns + r * MS(100) + MS(2));
+        sleep_until_ns(base_ns + r * MS(100) + MS(2) + hog_shift_ns);
         uev(UEV_INJECT, r, SCEN_MSG_CHAIN);
         burn_us(15000);
     }

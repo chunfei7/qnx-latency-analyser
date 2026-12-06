@@ -68,6 +68,15 @@ pthread_t spawn(void *(*fn)(void *), void *arg, const char *name, int prio);
 /* Give the calling thread a name and a SCHED_FIFO priority. */
 void set_self(const char *name, int prio);
 
+/*
+ * "Lucky" runs. A program whose name ends in _lucky is the buggy program with
+ * one change: the thread that triggers the bug (the hog) does its work 40 ms
+ * later in every round, when nobody is waiting. The bug is still in the code,
+ * it just does not happen. hog_shift_ns is 40 ms in a lucky run, 0 otherwise.
+ * These runs are the input of the near-miss detector (analyser/qla/nearmiss.py).
+ */
+extern uint64_t hog_shift_ns;
+
 /* Start-of-run helper: pin main, set its priority, calibrate. */
 void scenario_init(const char *name, int scenario);
 void scenario_done(int scenario);

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 
-from . import whatif
+from . import noreturn, whatif
 from .analyse import Finding
 from .model import Model
 
@@ -13,6 +13,7 @@ CATEGORY_WORDS = {
     "higher_priority": "more important threads",
     "same_priority": "an equally important thread",
     "round_robin": "sharing the CPU round-robin with equally important threads",
+    "boosted": "a thread raised to its priority for a while (by a lock or a client)",
     "priority_inversion": "a less important thread (priority inversion)",
     "lower_priority": "a less important thread on another CPU",
     "blocked": "waiting on something else",
@@ -129,17 +130,21 @@ def story(m: Model, f: Finding) -> str:
             if cyc >= ALSO_SHARE * top and ("%s (priority" % tr.tname(k)) not in who:
                 who += " and %s (priority %s)" % (tr.tname(k), f.detail["on_other_cpus_prio"][k])
                 n += 1
+        asleep = us("blocked") + us("sleeping")
+        rest = (" For another %s, %s was itself waiting for something this trace cannot explain."
+                % (_ms(asleep), holder)) if asleep >= 0.1 * total else ""
         return ("%s (priority %s) waited %s %s. The work it was waiting for took only %s. For "
-                "%s of the wait, %s, which %s less important than %s, kept %s off the CPU."
+                "%s of the wait, %s, which %s less important than %s, kept %s off the CPU.%s"
                 % (v, f.victim_prio, _ms(total),
                    WAITED_FOR.get(_mechanism(f.detail["via"]), "on %s") % holder,
                    _ms(us("dependency_work")), _ms(us("priority_inversion")), who,
-                   "is" if n == 1 else "are", v, holder))
+                   "is" if n == 1 else "are", v, holder, rest))
     if f.kind == "same_priority_starvation":
         who, _ = blamed("same_priority")
-        return ("%s was ready to run for %s, but %s held the CPU for %s of that. Under FIFO "
-                "scheduling a thread of equal priority never has to give way."
-                % (v, _ms(total), who, _ms(us("same_priority"))))
+        return ("%s was ready to run for %s, but %s held the CPU for %s of that, %s in one go. "
+                "Under FIFO scheduling a thread of equal priority never has to give way."
+                % (v, _ms(total), who, _ms(us("same_priority")),
+                   _ms(tr.us(f.detail.get("longest_turn_cycles", 0)))))
     cause, dl = f.detail["cause"], f.detail["deadline_us"]
     head = ("Job %s of %s took %s from its release, against a deadline of %s."
             % (f.detail["job"], v, _ms(total), _ms(dl)))
@@ -174,6 +179,20 @@ def describe(m: Model, g: dict) -> dict:
             if p and p["scheduling_fix"]:
                 o["predicted_us"] = p["predicted_us"]
             o["story"] = story(m, f)
+            # a late job: the instant its deadline could no longer be met
+            lost = noreturn.point_of_no_return(m, f)
+            if lost:
+                if lost["from_the_start"]:
+                    o["lost_from_start"] = True
+                else:
+                    o["lost_after_us"] = lost["lost_after_us"]
+                o["no_return"] = lost
+        # show a typical late job, not the first one (a first round is often slower)
+        lost = sorted((o for o in out["occurrences"] if o.get("no_return")),
+                      key=lambda o: o["no_return"]["lost_after_us"])
+        if lost:
+            o = lost[len(lost) // 2]
+            out["no_return"] = "Job %s: %s" % (o["job"], o["no_return"]["sentence"])
     return out
 
 
@@ -240,7 +259,7 @@ def _describe(m: Model, g: dict) -> dict:
         out["also"] = [tr.label(k) for k in named[1:]]
         out["also_prio"] = [also_prio[k] for k in named[1:]]
         out.update(
-            title="Priority inversion through a %s" % mech,
+            title="Priority inversion through %s" % (mech if mech == "message passing" else "a " + mech),
             lost_us=sum(lost),
             chain=" -> ".join("%s [%s]" % (tr.tname(k), s) for k, s in zip(chain, via))
                   + " -> %s" % holder,
@@ -319,9 +338,12 @@ def _describe(m: Model, g: dict) -> dict:
                    }.get(cause, "")
             fix = {"same_priority": "Give %s a lower priority than %s." % (c, v),
                    "round_robin": "Give %s a higher priority than the threads it shares with." % v,
-                   "higher_priority": "Check the priority assignment or the CPU budget."
+                   "higher_priority": "Check the priority assignment or the CPU budget.",
+                   "priority_inversion": "Remove the priority inversion that holds %s up. It is listed "
+                                         "as a root cause of its own, with its fix." % v,
                    }.get(cause, "")
-        out.update(title="Missed deadlines (%s)" % CATEGORY_WORDS.get(cause, cause),
+        out.update(title="Missed deadlines (%s)" % ("priority inversion" if cause == "priority_inversion"
+                                                    else CATEGORY_WORDS.get(cause, cause)),
                    lost_us=sum(late), cause=cause, what=what, why=why, fix=fix,
                    breakdown_us=tot,
                    occurrences=[{"at_ms": tr.rel_ms(f.start), "job": f.detail["job"],
@@ -339,11 +361,32 @@ def loss_summary(m: Model) -> list[str]:
                 "whether the kernel dropped any events."]
     if not tr.gaps:
         return []
-    return ["WARNING: the trace is incomplete. The kernel dropped %d events in %d places "
-            "(%.1f ms in total, first at %.1f ms). Delays that touch those places are listed "
+    return ["WARNING: the trace is incomplete. The kernel dropped %d events in %d place%s "
+            "(%.1f ms in total, first at %.1f ms). Delays that touch lost data are listed "
             "as \"cannot tell\", not explained."
-            % (sum(g[3] for g in tr.gaps), len(tr.gaps),
+            % (sum(g[3] for g in tr.gaps), len(tr.gaps), "" if len(tr.gaps) == 1 else "s",
                sum(tr.us(e - s) for s, e in m.gaps) / 1000, tr.rel_ms(m.gaps[0][0]))]
+
+
+# One delay as a line of the text report. The JSON output keeps every number.
+OCCURRENCE_WORDS = [
+    ("waited_us", "waited %s"), ("ready_us", "ready but not running for %s"),
+    ("response_us", "took %s"), ("deadline_us", "deadline %s"),
+    ("lost_after_us", "already lost at %s"), ("lasted_us", "lasted %s"),
+    ("inversion_us", "%s of it behind less important threads"),
+    ("starved_us", "%s of it behind the equal-priority thread"),
+    ("predicted_us", "about %s with the fix"),
+]
+
+
+def _occurrence_line(o: dict) -> str:
+    parts = ["job %s" % o["job"]] if o.get("job") is not None else []
+    parts += [w % _ms(o[k]) for k, w in OCCURRENCE_WORDS if isinstance(o.get(k), (int, float))]
+    if o.get("lost_from_start"):
+        parts.append("lost before it began")
+    if o.get("events_dropped"):
+        parts.append("%d events lost in it" % o["events_dropped"])
+    return "at %.1f ms: %s" % (o["at_ms"], ", ".join(parts))
 
 
 def text(m: Model, causes: list[dict]) -> str:
@@ -377,14 +420,14 @@ def text(m: Model, causes: list[dict]) -> str:
             lines.append("    What-if: %s" % d["whatif"])
         if d["occurrences"] and d["occurrences"][0].get("story"):
             lines.append("    Example: %s" % d["occurrences"][0]["story"])
+        if d.get("no_return"):
+            lines.append("    Lost at: %s" % d["no_return"])
         if d.get("breakdown_us"):
             parts = sorted(d["breakdown_us"].items(), key=lambda kv: -kv[1])
             lines.append("    Time:    " + ", ".join("%s %.2f ms" % (CATEGORY_WORDS.get(k, k), v / 1000)
                                                    for k, v in parts if v >= 1))
         for o in d["occurrences"][:8]:
-            lines.append("      - " + ", ".join(
-                "%s=%.2f" % (k, v) if isinstance(v, float) else "%s=%s" % (k, v)
-                for k, v in o.items() if k != "story"))
+            lines.append("      - " + _occurrence_line(o))
         if len(d["occurrences"]) > 8:
             lines.append("      ... %d more" % (len(d["occurrences"]) - 8))
     if unchecked:

@@ -23,6 +23,11 @@ thread we started from (the victim):
                      thread, which never has to give the CPU up
   round_robin        sharing the CPU in time slices with an equally important
                      round-robin thread (by design, not a fault)
+  boosted            kept off the CPU by a thread that is normally less
+                     important but was raised to the victim's priority for a
+                     while: by a mutex (inheritance or a priority ceiling) or
+                     by a client it is serving. That is the lock protocol
+                     doing its job, not a thread configured too high
   priority_inversion a thread the victim waited on was preempted by something
                      LESS important than the victim
 """
@@ -132,8 +137,12 @@ def classify(m: Model, pieces: list[Piece], victim_prio: int | None) -> None:
             elif p.culprit_prio > victim_prio:
                 p.category = "higher_priority"
             elif p.culprit_prio == victim_prio:
-                p.category = ("round_robin" if p.culprit_policy in ROUND_ROBIN
-                              else "same_priority")
+                base = m.base_prio(p.culprit)
+                if base is not None and base < p.culprit_prio:
+                    p.category = "boosted"
+                else:
+                    p.category = ("round_robin" if p.culprit_policy in ROUND_ROBIN
+                                  else "same_priority")
             elif p.depth >= 1:
                 p.category = "priority_inversion"
             else:
@@ -189,13 +198,34 @@ class Finding:
 @dataclass
 class Options:
     min_inversion_us: float = 500.0     # report an inversion if it cost at least this
-    min_same_prio_us: float = 1000.0    # report equal-priority starvation of at least this
+    min_inversion_share: float = 0.05   # ... and at least this share of the whole wait
+    # Report equal-priority starvation if one FIFO thread held the CPU at least
+    # this long in one go. The default is one round-robin timeslice of QNX
+    # (4 clock ticks of 1 ms): anything shorter would be the same under SCHED_RR,
+    # so the choice of FIFO did not cause it.
+    min_same_prio_us: float = 4000.0
     min_wait_us: float = 200.0          # don't bother explaining shorter waits
     process: str | None = None          # only report victims in processes matching this
+    include_recorder: bool = False      # also report delays of the trace recorder itself
+
+
+# The program that records the trace. Its threads only exist because we are
+# measuring, and they wait behind the system under test by design (they run at
+# low priority so as not to disturb it). Their delays say nothing about the
+# system, so they are not reported as victims unless asked. As a culprit the
+# recorder is always shown: if it delays a thread of the system, that is real.
+# qla_provoke is ours: the helper that makes a near miss happen on purpose.
+RECORDERS = ("tracelogger", "qla_provoke")
+
+
+def is_recorder(m: Model, key) -> bool:
+    return m.trace.pname(key[0]).rsplit("/", 1)[-1] in RECORDERS
 
 
 def _victim_ok(m: Model, key, opt: Options) -> bool:
     if key[0] == 1:                      # procnto's own threads
+        return False
+    if not opt.include_recorder and is_recorder(m, key):
         return False
     return opt.process is None or opt.process in m.trace.pname(key[0])
 
@@ -214,7 +244,11 @@ def find_inversions(m: Model, opt: Options) -> list[Finding]:
             classify(m, pieces, iv.prio)
             inv = [p for p in pieces if p.category == "priority_inversion"]
             inv_cyc = sum(p.dur for p in inv)
-            if m.trace.us(inv_cyc) < opt.min_inversion_us:
+            # A root cause must matter: at least min_inversion_us, and at least a
+            # twentieth of the wait. (A 1500 ms wait with 1 ms of inversion in it
+            # is not "an inversion": something else is the cause.)
+            if (m.trace.us(inv_cyc) < opt.min_inversion_us
+                    or inv_cyc < opt.min_inversion_share * (iv.end - iv.start)):
                 if any(p.lossy for p in pieces):
                     found.append(Finding(
                         "priority_inversion", key, iv.start, iv.end, iv.prio,
@@ -280,17 +314,31 @@ def find_same_prio(m: Model, opt: Options) -> list[Finding]:
         for iv in tl.intervals:
             if iv.state != READY or iv.end is None:
                 continue
-            if m.trace.us(iv.end - iv.start) < opt.min_same_prio_us:
+            if m.trace.us(iv.end - iv.start) < min(opt.min_same_prio_us, 1000.0):
                 continue
             pieces = explain(m, key, iv.start, iv.end)
             classify(m, pieces, iv.prio)
             same = culprits(pieces, "same_priority")
             cyc = sum(same.values())
-            if m.trace.us(cyc) >= opt.min_same_prio_us or any(p.lossy for p in pieces):
+            # the longest turn one equal-priority FIFO thread had while we waited
+            # (more important threads cutting in do not end its turn)
+            longest = turn = 0
+            holder = None
+            for p in pieces:
+                if p.category == "same_priority":
+                    turn = turn + p.dur if p.culprit == holder else p.dur
+                    holder = p.culprit
+                    longest = max(longest, turn)
+                elif p.category not in ("higher_priority", "scheduling"):
+                    holder, turn = None, 0
+            starved = m.trace.us(longest) >= opt.min_same_prio_us
+            if starved or (m.trace.us(iv.end - iv.start) >= opt.min_same_prio_us
+                           and any(p.lossy for p in pieces)):
                 found.append(Finding("same_priority_starvation", key, iv.start, iv.end, iv.prio,
                                      detail={"same_priority_cycles": cyc, "culprits": same,
+                                             "longest_turn_cycles": longest,
                                              "totals": totals(pieces),
-                                             "unchecked": m.trace.us(cyc) < opt.min_same_prio_us},
+                                             "unchecked": not starved},
                                      pieces=pieces))
     return found
 

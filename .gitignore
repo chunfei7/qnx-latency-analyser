@@ -7,3 +7,10 @@ __pycache__/
 .venv/
 traces/runs/
 traces/scratch/
+# near misses made to happen: the repeat runs, and the raw recordings except the drone's
+traces/provoked/r*/
+traces/lucky/*.kev
+traces/provoked/*.kev
+!traces/lucky/demo_drone_lucky.kev
+!traces/provoked/demo_drone_lucky.kev
+*.egg-info/
