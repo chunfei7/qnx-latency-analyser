@@ -7,7 +7,9 @@
  *   {"t":<64-bit clock>,"cpu":N,"c":<class>,"e":<event>,"d":[u32, ...]}
  *
  * where class and event are the public _NTO_TRACE_* numbers. The first line
- * is a header with the clock rate and CPU count. All the meaning (thread
+ * is a header with the clock rate and CPU count ("control":1 says that the
+ * kernel's BUFFER and DROPPED control events are included, which is how the
+ * analyser knows whether the trace lost data). All the meaning (thread
  * states, priorities, names) is decoded later by the analyser, so the
  * decoding is in one place and can be tested.
  *
@@ -127,7 +129,11 @@ int main(int argc, char **argv)
                       cm = { _NTO_TRACE_COMM, -1 }, ke = { _NTO_TRACE_KERCALLENTER, -1 },
                       kx = { _NTO_TRACE_KERCALLEXIT, -1 };
 
-    reg_range(tps, &cc, _NTO_TRACE_CONTROLTIME, _NTO_TRACE_CONTROLTIME);
+    /* TIME carries the high half of the clock. BUFFER marks the start of each
+     * kernel trace buffer with a per-CPU sequence number: a jump in that
+     * number means the kernel dropped a buffer, so the analyser can tell when
+     * the trace is incomplete. BUFFEREND and DROPPED are passed through too. */
+    reg_range(tps, &cc, _NTO_TRACE_CONTROLTIME, _NTO_TRACE_CONTROLDROPPED);
     reg_range(tps, &cpc, _NTO_TRACE_PROCCREATE_NAME, _NTO_TRACE_PROCCREATE_NAME);
     reg_range(tps, &cpd, _NTO_TRACE_PROCDESTROY, _NTO_TRACE_PROCDESTROY);
     reg_range(tps, &cpt, _NTO_TRACE_PROCTHREAD_NAME, _NTO_TRACE_PROCTHREAD_NAME);
@@ -150,7 +156,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    printf("{\"hdr\":1,\"cycles_per_sec\":\"%s\",\"cpu_num\":\"%s\",\"sysname\":\"%s\","
+    printf("{\"hdr\":1,\"control\":1,\"cycles_per_sec\":\"%s\",\"cpu_num\":\"%s\",\"sysname\":\"%s\","
            "\"release\":\"%s\",\"machine\":\"%s\",\"date\":\"%s\",\"events\":%" PRIu64 ","
            "\"parser_error\":%u}\n",
            info_str(tps, _TRACEPARSER_INFO_CYCLES_PER_SEC), info_str(tps, _TRACEPARSER_INFO_CPU_NUM),

@@ -1,0 +1,8 @@
+{
+ "workload": "h7_mq_fixed",
+ "twin_of": "h7_mq",
+ "planted": "nothing: the same threads and work as h7_mq, with the bug corrected (L_producer runs at priority 25, above M_hog)",
+ "fix_applied": "L_producer runs at priority 25, above M_hog",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from h7_mq is checked against."
+}

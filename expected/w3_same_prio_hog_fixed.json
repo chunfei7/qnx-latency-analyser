@@ -1,0 +1,8 @@
+{
+ "workload": "w3_same_prio_hog_fixed",
+ "twin_of": "w3_same_prio_hog",
+ "planted": "nothing: the same threads and work as w3_same_prio_hog, with the bug corrected (batch runs at priority 15, below sensor's 20)",
+ "fix_applied": "batch runs at priority 15, below sensor's 20",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from w3_same_prio_hog is checked against."
+}

@@ -8,23 +8,35 @@ The analyser says thread W woke thread T when W was running on the CPU where the
 |---|---|---|---|---|
 | h1_timeout | 53 | 53 | 0 | 48 |
 | h2_condvar | 63 | 63 | 0 | 48 |
+| h2_condvar_fixed | 63 | 63 | 0 | 48 |
 | h3_mutex_none | 58 | 58 | 0 | 48 |
+| h3_mutex_none_fixed | 58 | 58 | 0 | 48 |
 | h4_smp | 58 | 58 | 0 | 50 |
+| h4_smp_fixed | 58 | 58 | 0 | 50 |
 | h5_rr | 53 | 53 | 0 | 46 |
 | h6_mixed | 64 | 64 | 0 | 50 |
+| h6_mixed_fixed | 64 | 64 | 0 | 50 |
+| h7_mq | 63 | 63 | 0 | 53 |
+| h7_mq_fixed | 63 | 63 | 0 | 53 |
 | w1_sem_inversion | 58 | 58 | 0 | 48 |
+| w1_sem_inversion_fixed | 58 | 58 | 0 | 48 |
 | w2_msg_chain | 66 | 66 | 0 | 50 |
+| w2_msg_chain_fixed | 65 | 65 | 0 | 50 |
 | w3_same_prio_hog | 53 | 53 | 0 | 46 |
+| w3_same_prio_hog_fixed | 53 | 53 | 0 | 46 |
 | w4_deadline_miss | 53 | 53 | 0 | 46 |
+| w4_deadline_miss_fixed | 53 | 53 | 0 | 46 |
 | w5_control | 70 | 70 | 0 | 64 |
-| **all** | **649** | **649** | **0** | **544** |
+| **all** | **1247** | **1247** | **0** | **1036** |
 
 Confirmed wake-ups by kind of wait and kernel call:
 
-- REPLY ended by MsgReplyv: 613
-- MUTEX ended by SyncMutexUnlock: 15
+- REPLY ended by MsgReplyv: 1169
+- MUTEX ended by SyncMutexUnlock: 40
 - SEM ended by SyncSemPost: 15
-- CONDVAR ended by SyncCondvarSignal: 5
+- CONDVAR ended by SyncCondvarSignal: 10
+- MQ_RECEIVE ended by MqSend: 10
+- REPLY ended by MsgError: 2
 - SEND ended by MsgReceivev: 1
 
 "By procnto" are waits for a system service (opening a file, creating a thread). procnto's threads work inside the kernel and log no kernel calls, so the rule cannot be confirmed for them this way.

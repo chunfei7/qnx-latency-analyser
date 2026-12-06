@@ -17,6 +17,11 @@ from dataclasses import dataclass, field
 C_CONTROL, C_KERCALLENTER, C_KERCALLEXIT = 1, 3, 4
 C_PROCESS, C_THREAD, C_USER, C_COMM = 9, 10, 12, 14
 
+# Control-class events (bit flags). When the kernel's trace buffers are full
+# it cannot record events; once it can again it writes DROPPED with the
+# number of events it had to throw away on that CPU.
+CTL_TIME, CTL_BUFFER, CTL_BUFFEREND, CTL_DROPPED = 1, 2, 4, 8
+
 # Process-class events (bit flags)
 PROCCREATE_NAME, PROCDESTROY, PROCTHREAD_NAME = 1 << 2, 1 << 1, 1 << 4
 
@@ -77,6 +82,12 @@ class Trace:
     thread_names: dict[tuple[int, int], str] = field(default_factory=dict)
     header: dict = field(default_factory=dict)
     n_raw: int = 0
+    # Stretches where the kernel dropped events: (start, end, cpu, events dropped).
+    # Nothing that happened on that CPU between start and end was recorded.
+    gaps: list[tuple[int, int, int, int]] = field(default_factory=list)
+    # False if the trace was converted by an old kevdump that did not pass the
+    # DROPPED events through: then we cannot know whether data was lost.
+    loss_known: bool = True
 
     # --- time helpers -------------------------------------------------
     def us(self, cycles: int) -> float:
@@ -99,7 +110,8 @@ class Trace:
         return "%s/%s" % (self.pname(key[0]), self.tname(key))
 
 
-def load(path: str) -> Trace:
+def read_rows(path: str) -> tuple[list[dict], dict]:
+    """The raw events of a kevdump file, and its header line."""
     opener = gzip.open if path.endswith(".gz") else open
     rows, header = [], {}
     with opener(path, "rt") as f:
@@ -111,6 +123,15 @@ def load(path: str) -> Trace:
                 rows.append(o)
     if not header:
         raise ValueError("%s: no header line (was kevdump interrupted?)" % path)
+    return rows, header
+
+
+def load(path: str) -> Trace:
+    rows, header = read_rows(path)
+    return from_rows(rows, header, path)
+
+
+def from_rows(rows: list[dict], header: dict, path: str = "") -> Trace:
     # libtraceparser hands events over per buffer; order by time (stable, so
     # events with equal timestamps keep the kernel's order).
     rows.sort(key=lambda o: o["t"])
@@ -118,8 +139,16 @@ def load(path: str) -> Trace:
                cpu_num=int(header.get("cpu_num") or 1),
                t0=rows[0]["t"] if rows else 0, header=header, n_raw=len(rows))
 
+    tr.loss_known = bool(header.get("control"))
+    last_on_cpu: dict[int, int] = {}
     for o in rows:
         c, e, d, t, cpu = o["c"], o["e"], o["d"], o["t"], o["cpu"]
+        if c == C_CONTROL:
+            if e == CTL_DROPPED:
+                tr.gaps.append((last_on_cpu.get(cpu, tr.t0), t, cpu, d[0] if d else 0))
+            if e != CTL_BUFFEREND:      # TIME, BUFFER and DROPPED are written when logging resumes
+                continue
+        last_on_cpu[cpu] = t
         if c == C_THREAD:
             # wide mode: pid, tid, priority, policy
             tr.thread_events.append(ThreadEvent(

@@ -8,6 +8,9 @@
  * three are healthy and it should stay quiet.
  *
  * One binary; the scenario is chosen by the program name (see Makefile).
+ * A name ending in _fixed runs the same scenario with the problem corrected
+ * (its "fixed twin"), which must be reported clean and is used to check the
+ * analyser's what-if predictions.
  *
  *   h1_timeout    healthy: a wait that ends by TIMEOUT, not by another thread
  *   h2_condvar    a high-priority thread waits (condvar) for data from a
@@ -16,13 +19,17 @@
  *   h4_smp        real semaphore inversion with threads free to use both CPUs
  *   h5_rr         healthy: two equal threads sharing the CPU round-robin
  *   h6_mixed      real inversion through a message AND a semaphore in a row
+ *   h7_mq         a high-priority thread waits on a POSIX message queue for
+ *                 a low-priority producer that gets preempted
  *
  * SPDX-License-Identifier: MIT
  */
 #include "common.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <libgen.h>
+#include <mqueue.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <stdio.h>
@@ -34,6 +41,7 @@
 #define ROUNDS 5
 
 static uint64_t base_ns;
+static int fixed;          /* 1 = run the corrected version of the scenario */
 
 struct st { void *(*fn)(void *); void *arg; char name[32]; int pin; };
 
@@ -142,6 +150,7 @@ static void run_timeout(void)
  * H really is held up by M through L, but no lock is misused: the design
  * itself puts a high-priority thread behind a low-priority producer. The
  * fix is to raise the producer, not to change the lock type.
+ * Fixed twin: L_producer runs at 25, above M_hog.
  * --------------------------------------------------------------------- */
 static pthread_mutex_t cv_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv_c = PTHREAD_COND_INITIALIZER;
@@ -193,9 +202,62 @@ static void run_condvar(void)
     base_ns = now_ns() + MS(20);
     pthread_t t[3];
     t[0] = spawn_ex(h2_consumer, NULL, "H_consumer", 30, SCHED_FIFO, 1);
-    t[1] = spawn_ex(h2_producer, NULL, "L_producer", 10, SCHED_FIFO, 1);
+    t[1] = spawn_ex(h2_producer, NULL, "L_producer", fixed ? 25 : 10, SCHED_FIFO, 1);
     t[2] = spawn_ex(hog_at_2ms,  NULL, "M_hog",      20, SCHED_FIFO, 1);
     for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+}
+
+/* ---------------------------------------------------------------------
+ * h7_mq
+ *   H_consumer  prio 30  mq_receive(): waits for the next message
+ *   L_producer  prio 10  6 ms of work, then mq_send()
+ *   M_hog       prio 20  wakes 2 ms in and burns 15 ms
+ * The same design problem as h2, through a POSIX message queue. On QNX 8
+ * the queue lives in the mqueue server, so H is blocked on the SERVER, and
+ * the server only answers once L's message arrives.
+ * Fixed twin: L_producer runs at 25, above M_hog.
+ * --------------------------------------------------------------------- */
+static mqd_t mq_q;
+
+static void *mq_consumer(void *arg)
+{
+    (void)arg;
+    for (int r = 0; r < ROUNDS; r++) {
+        sleep_until_ns(base_ns + r * MS(100));
+        int msg = -1;
+        uev(UEV_WAIT_BEGIN, r, WAIT_MSG);
+        uint64_t t0 = now_ns();
+        mq_receive(mq_q, (char *)&msg, sizeof msg, NULL);
+        uev(UEV_WAIT_END, r, (int)((now_ns() - t0) / 1000));
+    }
+    return NULL;
+}
+
+static void *mq_producer(void *arg)
+{
+    (void)arg;
+    for (int r = 0; r < ROUNDS; r++) {
+        sleep_until_ns(base_ns + r * MS(100));
+        burn_us(6000);
+        mq_send(mq_q, (const char *)&r, sizeof r, 0);
+    }
+    return NULL;
+}
+
+static void run_mq(void)
+{
+    struct mq_attr at = { .mq_maxmsg = 4, .mq_msgsize = sizeof(int) };
+    mq_unlink("/qla_mq");
+    mq_q = mq_open("/qla_mq", O_CREAT | O_RDWR, 0600, &at);
+    if (mq_q == (mqd_t)-1) { perror("mq_open"); exit(1); }
+    base_ns = now_ns() + MS(20);
+    pthread_t t[3];
+    t[0] = spawn_ex(mq_consumer, NULL, "H_consumer", 30, SCHED_FIFO, 1);
+    t[1] = spawn_ex(mq_producer, NULL, "L_producer", fixed ? 25 : 10, SCHED_FIFO, 1);
+    t[2] = spawn_ex(hog_at_2ms,  NULL, "M_hog",      20, SCHED_FIFO, 1);
+    for (int i = 0; i < 3; i++) pthread_join(t[i], NULL);
+    mq_close(mq_q);
+    mq_unlink("/qla_mq");
 }
 
 /* ---------------------------------------------------------------------
@@ -204,6 +266,7 @@ static void run_condvar(void)
  *       (priority inheritance switched off), all on CPU 0
  *   h4: through a semaphore, threads NOT pinned, and one hog per CPU so
  *       that L cannot escape to the other processor
+ * Fixed twins: both use a normal mutex (priority inheritance on).
  * --------------------------------------------------------------------- */
 static pthread_mutex_t lk_mutex;
 static sem_t lk_sem;
@@ -254,16 +317,25 @@ static void *lk_hog(void *arg)
     return NULL;
 }
 
-static void run_lock(int smp)
+/* The lock every L-H-M scenario shares: a semaphore, or a mutex with the
+ * given protocol (PTHREAD_PRIO_NONE = inheritance off, _INHERIT = on). */
+static void lk_init(int use_sem, int protocol)
 {
     pthread_mutexattr_t ma;
     pthread_mutexattr_init(&ma);
-    int rc = pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_NONE);
-    if (rc != 0) { fprintf(stderr, "setprotocol(PRIO_NONE): %s\n", strerror(rc)); exit(1); }
+    int rc = pthread_mutexattr_setprotocol(&ma, protocol);
+    if (rc != 0) { fprintf(stderr, "setprotocol: %s\n", strerror(rc)); exit(1); }
     pthread_mutex_init(&lk_mutex, &ma);
     sem_init(&lk_sem, 0, 1);
-    lk_is_sem = smp;
+    lk_is_sem = use_sem;
     taken = -1;
+}
+
+static void run_lock(int smp)
+{
+    if (fixed)    lk_init(0, PTHREAD_PRIO_INHERIT);
+    else if (smp) lk_init(1, PTHREAD_PRIO_NONE);
+    else          lk_init(0, PTHREAD_PRIO_NONE);
     base_ns = now_ns() + MS(20);
     pthread_t t[4];
     int n = 0, pin = !smp;
@@ -308,6 +380,7 @@ static void run_rr(void)
  *   M_hog     prio 20  wakes 4 ms in and burns 15 ms
  * Chain: H waits for the server's reply, the server waits for the
  * semaphore, L holds it and is kept off the CPU by M.
+ * Fixed twin: the lock is a normal mutex, so L inherits the server's 30.
  * --------------------------------------------------------------------- */
 static int mx_ch;
 
@@ -319,9 +392,9 @@ static void *mx_server(void *arg)
         rcvid_t rcvid = MsgReceive(mx_ch, &msg, sizeof msg, NULL);
         if (rcvid <= 0) continue;
         if (msg >= 0) {
-            sem_wait(&lk_sem);
+            lk_lock();
             burn_us(200);
-            sem_post(&lk_sem);
+            lk_unlock();
         }
         MsgReply(rcvid, 0, NULL, 0);
         if (msg < 0) break;
@@ -352,9 +425,8 @@ static void run_mixed(void)
 {
     mx_ch = ChannelCreate(0);
     if (mx_ch == -1) { perror("ChannelCreate"); exit(1); }
-    sem_init(&lk_sem, 0, 1);
-    lk_is_sem = 1;
-    taken = -1;
+    if (fixed) lk_init(0, PTHREAD_PRIO_INHERIT);
+    else       lk_init(1, PTHREAD_PRIO_NONE);
     base_ns = now_ns() + MS(20);
     pthread_t t[4];
     t[0] = spawn_ex(mx_server, NULL, "server",   10, SCHED_FIFO, 1);
@@ -368,7 +440,10 @@ static void run_mixed(void)
 int main(int argc, char **argv)
 {
     (void)argc;
-    const char *n = basename(argv[0]);
+    char n[64];
+    snprintf(n, sizeof n, "%s", basename(argv[0]));
+    char *suffix = strstr(n, "_fixed");
+    if (suffix && suffix[6] == '\0') { *suffix = '\0'; fixed = 1; }
     scenario_init("main", 100);
     if      (!strcmp(n, "h1_timeout"))    run_timeout();
     else if (!strcmp(n, "h2_condvar"))    run_condvar();
@@ -376,6 +451,7 @@ int main(int argc, char **argv)
     else if (!strcmp(n, "h4_smp"))        run_lock(1);
     else if (!strcmp(n, "h5_rr"))         run_rr();
     else if (!strcmp(n, "h6_mixed"))      run_mixed();
+    else if (!strcmp(n, "h7_mq"))         run_mq();
     else { fprintf(stderr, "unknown scenario %s\n", n); return 2; }
     scenario_done(100);
     return 0;

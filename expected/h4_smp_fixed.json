@@ -1,0 +1,8 @@
+{
+ "workload": "h4_smp_fixed",
+ "twin_of": "h4_smp",
+ "planted": "nothing: the same threads and work as h4_smp, with the bug corrected (the mutex uses PTHREAD_PRIO_INHERIT instead of a semaphore)",
+ "fix_applied": "the mutex uses PTHREAD_PRIO_INHERIT instead of a semaphore",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from h4_smp is checked against."
+}

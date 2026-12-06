@@ -34,7 +34,7 @@ from .trace import RUNNING, READY, STATE_NAMES, Trace
 # blame everything that thread ever waited for.
 DEPENDENCY_STATES = {
     4: "SEND", 6: "REPLY", 13: "MUTEX", 14: "CONDVAR", 17: "SEM",
-    19: "RWLOCK_READ", 20: "RWLOCK_WRITE", 7: "MQ_SEND",
+    19: "RWLOCK_READ", 20: "RWLOCK_WRITE", 7: "MQ_SEND", 8: "MQ_RECEIVE",
     21: "BARRIER", 26: "MUON_MUTEX", 9: "WAITPAGE",
 }
 PROCNTO_PID = 1
@@ -49,6 +49,7 @@ class Interval:
     cpu: int
     waker: tuple[int, int] | None = None   # who ended this interval (blocked states)
     policy: int | None = None              # scheduling policy (1 FIFO, 2 round-robin, ...)
+    lossy: bool = False                    # the kernel dropped events during this interval
 
     @property
     def state_name(self) -> str:
@@ -97,6 +98,7 @@ class CpuSpan:
     key: tuple[int, int]
     prio: int | None
     policy: int | None = None
+    lossy: bool = False
 
 
 @dataclass
@@ -105,10 +107,54 @@ class Model:
     threads: dict[tuple[int, int], Timeline]
     cpus: dict[int, list[CpuSpan]]
     t_end: int
+    gaps: list[tuple[int, int]] = field(default_factory=list)   # merged, sorted (start, end)
+
+    def lost(self, a: int, b: int) -> bool:
+        """Did the kernel drop events at any point in [a, b]?"""
+        i = bisect.bisect_right([g[0] for g in self.gaps], b) - 1
+        return i >= 0 and self.gaps[i][1] >= a
+
+    def cpus_avoided(self, key) -> set:
+        """CPUs this thread evidently may not run on.
+
+        The scheduler does not leave a ready thread waiting next to an idle
+        CPU it is allowed to use (in our traces a free thread is picked up
+        within 0.2 ms). So if a thread once sat READY for more than 0.5 ms in
+        one stretch while some CPU had nothing to do, it must be pinned away
+        from that CPU. The trace does not record CPU affinity, so this is how
+        we find out; a pinned thread that never shows this is taken as free.
+        Stretches that touch lost trace data prove nothing and are skipped.
+        """
+        cache = self.__dict__.setdefault("_avoided", {})
+        if key not in cache:
+            out = set()
+            tl = self.threads.get(key)
+            for iv in (tl.intervals if tl else []):
+                if iv.state != READY or iv.lossy or self.trace.us(iv.end - iv.start) <= 500.0:
+                    continue
+                for cpu in self.cpus:
+                    if cpu in out:
+                        continue
+                    run = 0                      # longest unbroken idle stretch on this CPU
+                    last_end = None
+                    for sp, s, e in self.cpu_slice(cpu, iv.start, iv.end):
+                        if self.is_idle(sp.key) and not sp.lossy:
+                            run = run + e - s if last_end == s else e - s
+                            last_end = e
+                            if self.trace.us(run) > 500.0:
+                                out.add(cpu)
+                                break
+                        else:
+                            run, last_end = 0, None
+            cache[key] = out
+        return cache[key]
 
     def cpu_slice(self, cpu: int, a: int, b: int):
         spans = self.cpus.get(cpu, [])
-        starts = [s.start for s in spans]
+        cache = self.__dict__.setdefault("_cpu_starts", {})
+        starts = cache.get(cpu)
+        if starts is None:
+            starts = cache[cpu] = [s.start for s in spans]
         i = max(bisect.bisect_right(starts, a) - 1, 0)
         while i < len(spans):
             sp = spans[i]
@@ -172,4 +218,22 @@ def build(trace: Trace) -> Model:
         cpus.setdefault(cpu, []).append(CpuSpan(since, t_end, key, prio, policy))
     for tl in threads.values():
         tl.finish(t_end)
-    return Model(trace, threads, cpus, t_end)
+    m = Model(trace, threads, cpus, t_end)
+    # Lost data. While the kernel was dropping events on ANY cpu, a state change
+    # of ANY thread may have gone unrecorded, so every interval that touches a
+    # gap is marked: what it says about that stretch cannot be trusted.
+    merged: list[list[int]] = []
+    for s, e in sorted((g[0], g[1]) for g in trace.gaps):
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    m.gaps = [(s, e) for s, e in merged]
+    if m.gaps:
+        for tl in threads.values():
+            for iv in tl.intervals:
+                iv.lossy = m.lost(iv.start, iv.end)
+        for spans in cpus.values():
+            for sp in spans:
+                sp.lossy = m.lost(sp.start, sp.end)
+    return m

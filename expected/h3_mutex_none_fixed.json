@@ -1,0 +1,8 @@
+{
+ "workload": "h3_mutex_none_fixed",
+ "twin_of": "h3_mutex_none",
+ "planted": "nothing: the same threads and work as h3_mutex_none, with the bug corrected (the mutex uses PTHREAD_PRIO_INHERIT instead of PTHREAD_PRIO_NONE)",
+ "fix_applied": "the mutex uses PTHREAD_PRIO_INHERIT instead of PTHREAD_PRIO_NONE",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from h3_mutex_none is checked against."
+}

@@ -14,7 +14,7 @@ import os
 import sys
 from collections import Counter
 
-from . import analyse, model, report, trace
+from . import analyse, model, report, trace, whatif
 from .model import DEPENDENCY_STATES
 from .trace import (READY, RUNNING, STATE_NAMES, UEV_JOB_BEGIN, UEV_JOB_END,
                     UEV_WAIT_BEGIN, UEV_WAIT_END)
@@ -37,7 +37,7 @@ def build_data(m: model.Model, causes: list[dict], groups: list[dict]) -> dict:
                 if p.culprit:
                     involved.add(p.culprit)
             involved.add(f.victim)
-    focus = {f.victim[0] for g in groups for f in g["findings"]}
+    focus = {f.victim[0] for g in groups if not g.get("unchecked") for f in g["findings"]}
     if not focus:   # nothing found: focus on whoever wrote user events
         for ev in tr.user_events:
             for sp, s, e in m.cpu_slice(ev.cpu, ev.t, ev.t + 1):
@@ -85,7 +85,11 @@ def build_data(m: model.Model, causes: list[dict], groups: list[dict]) -> dict:
                     markers += [us(ev.t), index[sp.key], ev.code, ev.a, ev.b]
 
     findings = []
-    for d, g in zip(causes, groups):
+    # "could not be checked" entries last, the program under test before the rest of the system
+    order = sorted(range(len(groups)), key=lambda i: (bool(groups[i].get("unchecked")),
+                                                      bool(groups[i].get("unchecked"))
+                                                      and groups[i]["victim"][0] not in focus))
+    for d, g in ((causes[i], groups[i]) for i in order):
         occ = []
         for f, o in zip(g["findings"], d["occurrences"]):
             pieces = []
@@ -97,14 +101,19 @@ def build_data(m: model.Model, causes: list[dict], groups: list[dict]) -> dict:
                         "chain": chain, "totals": {k: dur(v) for k, v in f.detail.get("totals", {}).items()}})
         findings.append({k: d.get(k) for k in ("kind", "title", "victim", "victim_prio", "culprit",
                                                 "culprit_prio", "count", "lost_us", "chain", "what",
-                                                "why", "fix", "cause")} | {"occurrences": occ})
+                                                "why", "fix", "cause", "whatif", "suspected", "checked")}
+                        | {"occurrences": occ})
 
     return {"trace": os.path.basename(tr.path).replace(".jsonl.gz", "").replace(".jsonl", ""),
             "events": tr.n_raw, "cpus_n": tr.cpu_num, "duration": us(m.t_end),
             "states": {str(k): v for k, v in STATE_NAMES.items()},
             "dependency": sorted(DEPENDENCY_STATES), "running": RUNNING, "ready": READY,
             "markers_names": {str(k): v for k, v in MARKERS.items()},
-            "threads": threads, "cpus": cpus, "markers": markers, "findings": findings}
+            "threads": threads, "cpus": cpus, "markers": markers, "findings": findings,
+            # stretches where the kernel dropped events: [start, end, cpu, events dropped]
+            "gaps": [[us(s), us(e), c, n] for s, e, c, n in tr.gaps],
+            "events_dropped": sum(g[3] for g in tr.gaps), "loss_known": tr.loss_known,
+            "damaged": tr.header.get("damaged_on_purpose")}
 
 
 def data_for(path: str, opt: analyse.Options | None = None) -> dict:
@@ -130,18 +139,46 @@ def render(path: str, opt: analyse.Options | None = None) -> str:
 def site(paths: list[str], out_dir: str, expected_dir: str | None = None) -> None:
     """Several traces in one folder: index.html plus data/<trace>.json, picked by #trace."""
     os.makedirs(os.path.join(out_dir, "data"), exist_ok=True)
-    traces = []
+    traces, datas, where, specs = [], {}, {}, {}
     for p in paths:
         data = data_for(p)
         name = data["trace"]
-        with open(os.path.join(out_dir, "data", name + ".json"), "w", encoding="utf-8") as f:
-            json.dump(data, f, separators=(",", ":"))
-        what = ""
+        datas[name], where[name] = data, p
         spec = os.path.join(expected_dir or "", name + ".json")
         if expected_dir and os.path.exists(spec):
-            what = json.load(open(spec)).get("planted", "")
+            specs[name] = json.load(open(spec))
+        what = specs.get(name, {}).get("planted", "")
         num, _, rest = name.partition("_")
-        traces.append({"name": name, "label": "%s %s" % (num, rest.replace("_", " ")), "what": what})
+        label = "%s %s" % (num, rest.replace("_", " "))
+        if data["gaps"] or data["damaged"]:
+            label = "lossy: " + label
+            what = ("%s, with %s" % (num, data["damaged"])) if data["damaged"] else \
+                "%s recorded with too few kernel trace buffers on purpose" % num
+            data["what"] = what
+        # a fixed twin is reached from its bug's page, not from the top bar
+        traces.append({"name": name, "label": label, "what": what,
+                       "twin_of": specs.get(name, {}).get("twin_of")})
+    # Link every bug to its fixed twin, and put the twin's own stopwatch time
+    # next to each prediction made from the buggy recording.
+    for name, spec in specs.items():
+        bug = spec.get("twin_of")
+        if not bug or bug not in datas:
+            continue
+        datas[name]["twin_of"] = bug
+        datas[name]["fix_applied"] = spec.get("fix_applied", "")
+        datas[bug]["twin"] = name
+        datas[bug]["fix_applied"] = spec.get("fix_applied", "")
+        rows = whatif.compare(where[bug], where[name], specs[bug])
+        for fd in datas[bug]["findings"]:
+            for o in fd["occurrences"]:
+                for r in rows:
+                    same_kind = (r["kind"] == fd["kind"]
+                                 or (r["kind"] == "overrun" and fd["kind"] == "deadline_miss"))
+                    if same_kind and abs(r["at_ms"] - o["info"]["at_ms"]) < 0.001 and r["twin_us"] is not None:
+                        o["info"]["twin_us"] = r["twin_us"]
+    for name, data in datas.items():
+        with open(os.path.join(out_dir, "data", name + ".json"), "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(_page("QNX latency timeline", None, traces))
 

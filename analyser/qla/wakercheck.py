@@ -38,13 +38,13 @@ from .trace import C_KERCALLENTER
 # Kernel call numbers (low 7 bits of the event code), as traceprinter names them.
 CALLS = {11: "MsgSendv", 12: "MsgSendvnc", 13: "MsgError", 14: "MsgReceivev", 15: "MsgReplyv",
          81: "SyncMutexUnlock", 82: "SyncCondvarWait", 83: "SyncCondvarSignal",
-         84: "SyncSemPost", 85: "SyncSemWait"}
+         84: "SyncSemPost", 85: "SyncSemWait", 94: "MqSend", 95: "MqReceive"}
 # Which kernel calls can end which kind of wait. A thread that starts waiting
 # on a condition variable gives up its mutex, so SyncCondvarWait can wake a
 # thread blocked on that mutex.
 WAKES = {"SEM": {"SyncSemPost"}, "MUTEX": {"SyncMutexUnlock", "SyncCondvarWait"},
          "CONDVAR": {"SyncCondvarSignal"}, "REPLY": {"MsgReplyv", "MsgError"},
-         "SEND": {"MsgReceivev"}}
+         "SEND": {"MsgReceivev"}, "MQ_RECEIVE": {"MqSend"}, "MQ_SEND": {"MqReceive"}}
 
 
 def check(path: str) -> dict:

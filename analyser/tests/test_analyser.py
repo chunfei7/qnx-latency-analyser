@@ -17,10 +17,11 @@ APP = 10                      # pid of the made-up application
 IDLE = (1, 1)                 # procnto's idle thread
 L, M, H, A, B = (APP, 1), (APP, 2), (APP, 3), (APP, 4), (APP, 5)
 M2 = (APP, 6)
+IDLE1 = (1, 3)                # the idle thread of a second CPU
 CLOCK = (1, 2)                # procnto's per-CPU clock thread: it ends waits that time out
 FIFO, RR = 1, 2               # scheduling policies, as in <sched.h>
 NAMES = {L: "L", M: "M", H: "H", A: "srvA", B: "srvB", IDLE: "idle", M2: "M2",
-         CLOCK: "clock_cpu_0"}
+         CLOCK: "clock_cpu_0", IDLE1: "idle_1"}
 TRACES = os.path.join(os.path.dirname(__file__), "..", "..", "traces")
 
 
@@ -210,6 +211,100 @@ class HeldOut(unittest.TestCase):
         self.assertEqual((d["count"], d["culprit"], d["also"]), (2, "app/M", ["app/M2"]))
         self.assertEqual([o["main_culprit_us"] for o in d["occurrences"]], [1000, 1000])
         self.assertEqual([o["other_culprits"] for o in d["occurrences"]], [{}, {}])
+
+
+# Two CPUs. H (on CPU 0) waits on a semaphore held by L. L could run on either
+# CPU, but hog M takes CPU 0 and hog M2 takes CPU 1, so L sits READY until M2
+# is done. Both hogs kept L out, not only the one on the CPU L ended up on.
+TWO_CPUS = [
+    (0, IDLE, RUN, 0, 0), (0, IDLE1, RUN, 0, 1),
+    (5, L, RUN, 10, 1),
+    (100, H, RUN, 30, 0),
+    (110, H, SEM, 30, 0), (110, IDLE, RUN, 0, 0),
+    (150, M, RUN, 20, 0),
+    (150, L, READY, 10, 1), (150, M2, RUN, 20, 1),
+    (1150, M2, NANOSLEEP, 20, 1), (1150, L, RUN, 10, 1),
+    (1160, M, NANOSLEEP, 20, 0), (1160, IDLE, RUN, 0, 0),
+    (1200, H, READY, 30, 1),                       # L posts, on CPU 1
+    (1201, H, RUN, 30, 0),
+    (1300, H, NANOSLEEP, 30, 0), (1300, IDLE, RUN, 0, 0),
+    (1400, L, NANOSLEEP, 10, 1), (1400, IDLE1, RUN, 0, 1),
+]
+
+
+class SeveralCpus(unittest.TestCase):
+    def test_hogs_on_both_cpus_are_both_named(self):
+        m = make(TWO_CPUS)
+        fs = analyse.find_inversions(m, analyse.Options())
+        d = report.describe(m, report.group(fs)[0])
+        self.assertEqual((d["culprit"], d["also"], d["also_prio"]), ("app/M2", ["app/M"], [20]))
+        self.assertEqual(d["occurrences"][0]["main_culprit_us"], 1000)    # time is not counted twice
+        self.assertIn("M2 (priority 20) and M (priority 20)", d["occurrences"][0]["story"])
+
+    def test_thread_pinned_to_one_cpu_does_not_blame_the_other_cpu(self):
+        # Earlier in the trace L sat READY on CPU 1 for 2 ms behind A (priority 40)
+        # while CPU 0 was idle: so L cannot use CPU 0, and M on CPU 0 is not in its way.
+        before = [(0, IDLE, RUN, 0, 0), (0, IDLE1, RUN, 0, 1), (5, L, RUN, 10, 1),
+                  (10, L, READY, 10, 1), (10, A, RUN, 40, 1),
+                  (2010, A, NANOSLEEP, 40, 1), (2010, L, RUN, 10, 1)]
+        later = [(t + 3000, k, s, p, c) for t, k, s, p, c in TWO_CPUS[3:]]
+        m = make(before + later)
+        self.assertEqual(m.cpus_avoided(L), {0})
+        d = report.describe(m, report.group(analyse.find_inversions(m, analyse.Options()))[0])
+        self.assertEqual((d["culprit"], d["also"]), ("app/M2", []))
+
+
+class LostData(unittest.TestCase):
+    """When the kernel dropped events, say "cannot tell" instead of guessing."""
+
+    @staticmethod
+    def with_gap(start, end):
+        m0 = make(SEM_INVERSION)
+        m0.trace.gaps = [(start, end, 0, 40)]      # 40 events dropped on CPU 0
+        return model.build(m0.trace)
+
+    def test_delay_that_touches_a_gap_is_not_explained(self):
+        m = self.with_gap(600, 700)                # in the middle of H's wait (110..1200)
+        fs = analyse.find_inversions(m, analyse.Options())
+        self.assertEqual([f.uncertain for f in fs], [True])
+        d = report.describe(m, report.group(fs)[0])
+        self.assertEqual((d["kind"], d["culprit"], d["suspected"]),
+                         ("cannot_tell", None, "priority_inversion"))
+        self.assertEqual(d["occurrences"][0]["events_dropped"], 40)
+        self.assertIn("WARNING: the trace is incomplete", report.text(m, [d]))
+
+    def test_delay_away_from_the_gap_is_still_explained(self):
+        m = self.with_gap(1320, 1330)              # after H's wait is over
+        fs = analyse.find_inversions(m, analyse.Options())
+        self.assertEqual([f.uncertain for f in fs], [False])
+        self.assertEqual(report.describe(m, report.group(fs)[0])["kind"], "priority_inversion")
+
+    def test_gap_on_a_thread_of_the_chain_counts_too(self):
+        # the gap falls while H is already running again, but L's READY interval
+        # that the explanation used (150..1150) started before it and spans it
+        m = self.with_gap(140, 160)
+        self.assertTrue(analyse.find_inversions(m, analyse.Options())[0].uncertain)
+
+    def test_wait_that_looks_fine_but_touches_a_gap_is_not_cleared(self):
+        # Found by fault injection: delete the one event "L runs again" and the
+        # inversion disappears from the pieces. The wait must still be listed.
+        evs = [e for e in SEM_INVERSION if e != (1150, L, RUN, 10)]
+        self.assertEqual(len(evs), len(SEM_INVERSION) - 1)
+        m0 = make(evs)
+        blind = [f for f in analyse.find_inversions(m0, analyse.Options()) if f.victim == H]
+        self.assertEqual(blind, [])               # without the marker: silently nothing
+        m0.trace.gaps = [(1100, 1160, 0, 1)]
+        m = model.build(m0.trace)
+        fs = [f for f in analyse.find_inversions(m, analyse.Options()) if f.victim == H]
+        self.assertEqual([(f.uncertain, f.unchecked) for f in fs], [(True, True)])
+        d = [report.describe(m, g) for g in report.group(fs)]
+        self.assertEqual((d[0]["kind"], d[0]["checked"]), ("cannot_tell", False))
+        self.assertIn("COULD NOT BE CHECKED", report.text(m, d))
+
+    def test_old_conversions_say_that_loss_is_unknown(self):
+        m = make(SEM_INVERSION)
+        m.trace.loss_known = False
+        self.assertIn("not known", report.text(m, [])  )
 
 
 @unittest.skipUnless(glob.glob(os.path.join(TRACES, "*.jsonl.gz")), "no captured traces")

@@ -117,6 +117,10 @@ def grade(trace_path: str, spec: dict) -> dict:
     gt = ground_truth(m)
     wl = spec["workload"]
 
+    # "cannot tell" entries (the trace lost data there) are neither detections
+    # nor false positives; they are counted separately.
+    cannot_tell = [c for c in causes if c["kind"] == "cannot_tell"]
+    causes = [c for c in causes if c["kind"] != "cannot_tell"]
     in_wl = [c for c in causes if c["victim"].split("/")[0] == wl]
     outside = [c for c in causes if c["victim"].split("/")[0] != wl]
     matched, rows = set(), []
@@ -162,7 +166,12 @@ def grade(trace_path: str, spec: dict) -> dict:
             if c:
                 got = {o["job"] for o in c["occurrences"]}
                 row["got_count"] = len(got)
-                row["jobs_ok"] = got == planted
+                # A late job that was not planted is still a true report if the
+                # program's own stopwatch says that job was late (in a VM the
+                # host can pause the guest in the middle of a job).
+                late = {j["job"] for j in gt["misses"] if tr.tname(j["thread"]) == exp["victim"]}
+                row["extra_real_jobs"] = len((got - planted) & late)
+                row["jobs_ok"] = planted <= got and got <= late
                 errs = [abs(o["response_us"] - o["reported_us"]) for o in c["occurrences"]]
                 row["response_err_us_max"] = max(errs) if errs else None
                 row["ok"] = row["jobs_ok"]
@@ -188,7 +197,8 @@ def grade(trace_path: str, spec: dict) -> dict:
     ok = all(r["ok"] for r in rows) and not false_pos and not unreported
     return {"workload": wl, "planted": spec["planted"], "rows": rows, "real_unplanted": real,
             "false_positives": false_pos, "unreported_misses": unreported, "outside": outside,
-            "pass": ok, "events": tr.n_raw}
+            "pass": ok, "events": tr.n_raw, "cannot_tell": cannot_tell,
+            "events_dropped": sum(g[3] for g in tr.gaps), "loss_known": tr.loss_known}
 
 
 def markdown(results: list[dict]) -> str:
@@ -223,6 +233,9 @@ def markdown(results: list[dict]) -> str:
             if row.get("response_err_us_max") is not None:
                 timing.append("response within %.0f us of self-measured; same jobs: %s"
                               % (row["response_err_us_max"], "yes" if row.get("jobs_ok") else "NO"))
+            if row.get("extra_real_jobs"):
+                timing.append("%d more late job(s), not planted, confirmed by the program's stopwatch"
+                              % row["extra_real_jobs"])
             if row.get("not_fired"):
                 timing.append("%d round(s) where the bug did not fire, correctly not reported" % row["not_fired"])
             out.append("| %s | %s | %s | %s/%s | %s | %d | %d | %s |" % (

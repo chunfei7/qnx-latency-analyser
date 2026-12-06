@@ -36,6 +36,14 @@ Each program also writes **marker events** into the trace with `TraceEvent()`:
 "job 39 started", "job 39 ended, took 14.1 ms", "I waited 19.5 ms for the
 semaphore". These are the program's own stopwatch.
 
+Later we added more: seven programs written after the analyser to try to
+break it (section 8), and a **fixed twin** of every buggy program: the same
+code with the recommended fix really applied (`w1_sem_inversion_fixed` uses a
+mutex, and so on). A twin has two jobs. It must come out clean, which tests
+for false alarms on code that looks almost the same as the bug. And it is
+the real answer to "what if it were fixed?" (section 13). That makes 21
+programs: 9 with a bug, 9 fixed twins and 3 that were healthy from the start.
+
 For inversions and starvation the analyser never reads the markers: it works
 from the kernel's thread events alone, and the stopwatch is used only to
 grade it. Deadline misses are the one exception. The kernel does not know
@@ -136,21 +144,28 @@ than each one shows.
    *cause* it names, not which jobs it lists.
 2. **Does it find bugs it was not built around?** Section 8.
 3. **Is the "who woke whom" rule true?** (`docs/WAKERS.md`) Checked against
-   kernel-call events, which the analyser never reads: 649 of 649.
+   kernel-call events, which the analyser never reads: 1,247 of 1,247
+   (semaphore posts, mutex unlocks, condition-variable signals, message-queue
+   sends and message replies).
 4. **Is the trace read correctly and completely?** (`docs/CROSSCHECK.md`)
    QNX's `traceprinter` decodes the same `.kev` files with different code.
-   All 187,176 thread events match ours exactly, and no trace buffer was
-   dropped. A deliberately naive second method (no chains, just overlapping
-   time intervals) gives the same durations. This shows our decoding and
-   arithmetic are right. It does not test the reasoning about blame; checks
-   1 to 3 do that.
-5. **Is it stable?** (`docs/REPEATS.md`) Each program was captured five more
-   times on fresh runs and graded the same way.
+   All 313,058 thread events of the 21 recordings match ours exactly, and
+   none of them lost an event. A deliberately naive second method (no
+   chains, just overlapping time intervals) gives the same durations. This
+   shows our decoding and arithmetic are right. It does not test the
+   reasoning about blame; checks 1 to 3 do that.
+5. **Is it stable?** (`docs/REPEATS.md`) Each program was captured ten more
+   times on fresh runs and graded the same way. Section 9.
+6. **Is the "what if it were fixed" number true?** (`docs/WHATIF.md`) Each
+   prediction is compared with the fixed twin, really run. Section 13.
+7. **What does it do with a damaged trace?** (`docs/LOSS.md`) 1,234 copies
+   of the recordings were damaged on purpose. Section 14.
 
-Unit tests on tiny hand-made traces check each rule on its own: the waker is
-found, a higher-priority thread is not called an inversion, `pthread_join` is
-not followed, a two-server message chain is followed to the end, round-robin
-sharing is not starvation, a timeout has no waker.
+Unit tests (24) on tiny hand-made traces check each rule on its own: the
+waker is found, a higher-priority thread is not called an inversion,
+`pthread_join` is not followed, a two-server message chain is followed to the
+end, round-robin sharing is not starvation, a timeout has no waker, hogs on
+two CPUs are both named, a delay that touches lost data is not explained.
 
 **What we could not do.** The plan was to compare against Momentics System
 Profiler. The Linux Momentics package is not part of our QNX licence, so
@@ -190,6 +205,12 @@ All four were fixed, each with a unit test that failed first:
 The grader was tightened too: in a healthy program anything reported is a
 false positive, with no exceptions.
 
+Naming both hogs on two CPUs needed a second fix, which the repeat runs
+exposed (section 9). A seventh program, `h7_mq`, was added later for POSIX
+message queues (a high-priority reader waiting in `mq_receive` for a slow
+low-priority sender). It needed one new line: "blocked in mq_receive" is a
+wait on another thread. The wake-up rule worked unchanged.
+
 The two-CPU program also corrected one of *our* assumptions. We expected the
 inversion to last the full 15 ms each hog burns. In two of 25 rounds the
 analyser said about 14.2 ms, and the test failed. The analyser was right:
@@ -219,10 +240,39 @@ Looking at why turned out to be the most convincing test of the tool:
   says the bug fired. Anything else the analyser reports must also be
   confirmed by the stopwatch, or it counts as a false positive.
 
-After those two fixes, and the ones in section 8: 66 captures (11 programs,
-one main capture and five repeats each), every planted bug found every time
-it fired, zero false positives, and the three healthy programs clean in
-every capture (`docs/REPEATS.md`).
+Then we went from 5 repeats to 10, with all 21 programs: **231 recordings**
+(21 main captures and 210 repeats). The larger number found three more
+things that 66 recordings had not:
+
+* **Two hogs, two CPUs, one name.** In 2 of the 10 repeats of `h4_smp` only
+  one of the two hogs was named. The low-priority thread had been kept out
+  by *both* (one per CPU), but the analyser only looked at the CPU that the
+  thread ran on next, and that happened to be the same CPU every round. The
+  rule now is: a thread that could not run was kept out by whoever was
+  running on *every* CPU it is allowed to use. The trace does not say which
+  CPUs a thread may use, so the analyser works it out: QNX never leaves a
+  ready thread waiting next to an idle CPU it could use (the longest we saw
+  was 0.19 ms), so a thread that once sat ready for more than 0.5 ms beside
+  an idle CPU must be pinned away from that CPU.
+* **A late job nobody planted.** One repeat of `w4_deadline_miss` had six
+  late jobs, not five. The program's own stopwatch agrees that the sixth was
+  late. From inside the VM all that can be seen is that the job's own work
+  took 11 ms instead of 2, which is what the analyser said. Most likely the
+  host paused the VM: we were running the analysis on the host at the same
+  time. The grader accepts an extra finding only when the stopwatch confirms
+  it, and lists it under "real but not planted".
+* **One false alarm.** In one of the ten repeats of `h4_smp_fixed` the
+  analyser reported that hog 1 waited 2 ms behind hog 2. It is true: with
+  the fix, the low-priority thread borrows priority 30 and takes one CPU,
+  so for a moment the two equal-priority FIFO hogs have one CPU between
+  them. But nobody planted it, the program is listed as healthy, and a hog
+  waiting is not a problem anyone cares about. By our own strict rule that
+  is a false positive, and we count it as one.
+
+**Final score over 231 recordings:** every planted bug found every time it
+fired (all 695 planted delays in the repeats), with the right culprit and chain.
+Of the 132 recordings of healthy or fixed programs, 131 report nothing and
+one has the false alarm above (`docs/REPEATS.md`).
 
 ## 10. What it does not do
 
@@ -232,9 +282,17 @@ every capture (`docs/REPEATS.md`).
 * With a semaphore or a condition variable it cannot tell "L holds a lock H
   needs" from "L will produce something H is waiting for". Both are reported
   as H being held up through L, which is true, but the right fix differs.
-* On several CPUs, a ready thread's delay is blamed on the CPU it ran on
-  next. Every thread with a real share is named, but the split between them
-  is approximate.
+* On several CPUs, every less important thread that held a CPU the victim's
+  helper could have used is named. The time is counted once, not once per
+  CPU, and which CPUs a thread may use is inferred (section 9), not read
+  from the trace.
+* The what-if number is a first-order estimate: it removes the time that
+  should not be there and keeps everything else as it happened. It does not
+  re-run the scheduler, so it cannot see knock-on effects on other threads.
+* If the trace lost the very event that begins a wait, that wait cannot be
+  listed at all (section 14). The warning at the top of the report still
+  says the trace is incomplete.
+* One false alarm in 132 recordings of healthy programs (section 9).
 * Tested on QNX 8.0 x86_64 in QEMU with 2 CPUs. Not yet on real hardware.
 
 ## 11. See it: the interactive timeline
@@ -252,6 +310,125 @@ Click a problem on the left: the view jumps to that delay, keeps only the
 threads involved, colours the "Why it was late" strip by cause, outlines who
 held the CPU, and draws an arrow for each "who woke whom" link of the chain.
 Drag to pan, Ctrl+scroll or W/S to zoom, hover anything for details.
+
+Every delay the analyser explains is underlined on its thread's row. Click
+one and the side panel answers in plain sentences: why this one was late
+(section 12), how long it would have taken with the fix, and what the fixed
+program really measured (section 13), with a link to the fixed recording.
+Stretches where the trace lost data are greyed out (section 14).
+
+## 12. "Why was I late?" in one sentence
+
+The report groups delays by cause, which is right for fixing them. But the
+question an engineer asks is about one job: *why was this one late?* So for
+every single delay the analyser writes a sentence from the same numbers:
+
+> H_control (priority 30) waited 19.3 ms for a semaphore held by L_logger.
+> The work it was waiting for took only 3.9 ms. For 15.4 ms of the wait,
+> M_hog (priority 20), which is less important than H_control, kept L_logger
+> off the CPU.
+
+Nothing in the sentence is new information. It is the breakdown from section
+5 (how many microseconds each cause cost) read out in words: the biggest
+cause that should not be there, who was behind it, and what was left.
+`python3 -m qla trace.jsonl.gz --stories` prints one for every delay.
+
+## 13. What if it were fixed?
+
+Saying "use a mutex" is advice. Saying "use a mutex and this wait drops from
+19.3 ms to 3.9 ms" is a claim that can be checked. The analyser makes that
+claim for every delay, from the buggy recording alone:
+
+* **Priority inversion:** take away the time the less important thread held
+  the CPU. What is left is the work the victim really had to wait for.
+* **Starved by an equal-priority thread:** take away the time that thread
+  held the CPU.
+* **A job that was late because of either:** the same, and also take away
+  the time the thread spent finishing earlier late jobs, because with the
+  fix those would not have been late either.
+* **A job that was late through its own work:** no priority or lock change
+  can help, and the analyser says so, with how much work must be cut.
+
+Then we checked the claim the only honest way: **we applied the fix and ran
+the program again.** Every bug has a fixed twin that times itself, and each
+prediction is compared with the twin's stopwatch for the same round or the
+same job number, over 11 pairs of recordings.
+
+**644 of 655 predictions are within 1 ms of the real fixed run.** The mean
+error is 0.06 ms. On average the fix was predicted to save 15.0 ms per
+delay, and it really saved 15.0 ms (`docs/WHATIF.md`).
+
+Two things we learned doing it:
+
+* The first version came within half a millisecond only 31 times in 60. A thread that is busy
+  catching up on late jobs never goes back to sleep, so it skips the small
+  lateness every timer wake-up has on this VM (about 0.8 ms). A healthy run
+  has that lateness in every job. The prediction now adds it back, using
+  the thread's own on-time jobs in the same recording.
+* 1 ms is the right tolerance because it is one timer tick of the VM. A
+  thread that wakes on a timer can start up to one tick earlier or later in
+  two runs of the same program. Two runs of the twin itself differ by that
+  much, and no prediction can be closer to the twin than the twin is to
+  itself. The three bugs with no timer inside the wait (`h2_condvar`,
+  `h7_mq`, `w2_msg_chain`) show the rule on its own: all 165 predictions
+  within 0.7 ms. The 11 misses are rounds in which the two recordings
+  really differed, for example the low-priority thread needing 7.9 ms for
+  its critical section in one round instead of the usual 4.
+
+## 14. When the trace itself is incomplete
+
+The kernel writes trace events into a fixed number of buffers. If they fill
+up faster than `tracelogger` empties them, the kernel throws events away.
+An analyser that does not notice will join the events on either side of the
+hole as if nothing happened in between, and blame the wrong thread with
+full confidence.
+
+The kernel leaves a note when this happens: a control event that says "I
+dropped N events". Our `kevdump` keeps those notes, and the analyser turns
+each into a **gap**: on that CPU, nothing is known between the last event
+before the note and the note itself. Then:
+
+* a delay with any piece inside a gap is reported as **"cannot tell: the
+  trace lost data here"**, with how long it was and how many events are
+  missing, and no culprit;
+* a wait that touches a gap and looks fine is **not cleared**. It is listed
+  as "could not be checked", because one lost event is enough to hide a
+  real inversion (we found this the hard way, below);
+* a late job whose start marker is lost is rebuilt from its end marker,
+  which carries the job's own stopwatch time;
+* everything away from the gaps is reported as usual, and the report starts
+  with a warning that says how much was lost and where.
+
+**How we know it works.** Two ways (`docs/LOSS.md`):
+
+1. *Real loss.* We recorded `w1_sem_inversion` with far too few kernel
+   buffers (`traces/lossy/`). In one recording the kernel dropped 9,187
+   events in 101 places, in the other 669. QNX's own `traceprinter` counts
+   exactly the same numbers of dropped events for those files.
+2. *Damage on purpose.* For every recording with a bug, we deleted every
+   event in a 1 ms window, moved the window in 1 ms steps across every
+   delay, and analysed each damaged copy twice: once with the kernel's
+   "I dropped events" note (as a real trace would have), once without it
+   (as an analyser that ignores loss would see it). 1,234 damaged copies.
+
+| | With the check | Without it |
+|---|---|---|
+| Wrong answers (a cause is named and it is not the true one) | **0** | 98, in 43 copies |
+| Honest "cannot tell" | 725 | 0 |
+| Delays that vanished with no warning | 0 | 191 |
+| Delays not listed because the event that starts them was deleted | 38 | (counted above) |
+
+Being careful has a price: 230 of the 725 "cannot tell"s would have come
+out right anyway. We think that is the right trade for a tool whose answers
+people act on.
+
+This test also found two bugs in our own first version of the check. A
+deleted "L runs again" event made the hog look like the thread that woke
+the victim, so the wait looked healthy and vanished from the report. That
+is why a wait that touches a gap is never cleared. And on two CPUs, a
+thread's stale state after a gap made it look pinned to one CPU, so only
+one hog was named. Stretches that touch a gap are no longer used as
+evidence for pinning.
 
 ## Glossary
 

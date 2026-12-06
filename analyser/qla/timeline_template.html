@@ -75,6 +75,13 @@ aside h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
 .more p { margin: 0 0 8px; max-width: 60ch; }
 .more b { font-weight: 600; }
 .breakdown { margin: 10px 0 4px; }
+.story { border-left: 3px solid var(--k, var(--ink-2)); background: var(--sheet); padding: 8px 10px; margin: 0 0 10px; }
+.story p { margin: 0 0 6px; }
+.story p:last-child { margin-bottom: 0; }
+.story .num { font-weight: 600; }
+.warn { border: 1px solid var(--inversion); border-left-width: 3px; background: var(--sheet); padding: 8px 10px; margin: 0 0 14px; max-width: 60ch; }
+.note { color: var(--ink-2); margin: 0 0 14px; max-width: 60ch; }
+aside a { color: var(--focus); }
 .bar { display: flex; height: 12px; border-radius: 2px; overflow: hidden; background: var(--rule); }
 .bar span { display: block; height: 100%; }
 .legend { display: grid; grid-template-columns: 12px 1fr auto; gap: 2px 8px; margin-top: 6px; font-size: 13px; align-items: center; }
@@ -149,7 +156,10 @@ const CAT = {
   scheduling:         ["scheduler dispatch", "#E2C98A"],
   other:              ["other", "#BBBBBB"],
 };
-const KIND_COLOR = { priority_inversion: CAT.priority_inversion[1], same_priority_starvation: CAT.same_priority[1] };
+const KIND_COLOR = { priority_inversion: CAT.priority_inversion[1], same_priority_starvation: CAT.same_priority[1],
+                     cannot_tell: "#56616F" };
+const LOST = "rgba(195,54,31,0.20)";
+let HITS = [];                        // every explained delay: {f, o, row, start, end}
 const G = 190, ROW = 24, RULER = 28, STRIP = 22, LANE = 22;
 let DEP, RUNNING, READY, T, N;
 
@@ -247,6 +257,7 @@ function drawTop() {
     ctx.fillStyle = C.rule; ctx.fillRect(x, 18, 1, h - 18);
     ctx.fillStyle = C.ink2; ctx.fillText(fmt(t), x + 3, 11);
   }
+  drawGaps(ctx, RULER, h);
   ctx.fillStyle = C.ink2;
   ctx.fillText("Time since start", 10, 11);
   // explanation strip
@@ -302,6 +313,7 @@ function drawRows() {
     ctx.fillStyle = "rgba(15,111,222,0.06)";
     ctx.fillRect(X(occ.start), 0, X(occ.end) - X(occ.start), h);
   }
+  drawGaps(ctx, 0, h);
   const visTop = scroller.scrollTop - ROW, visBot = scroller.scrollTop + scroller.clientHeight + ROW;
   rowsShown.forEach((i, r) => {
     const y = r * ROW; if (y < visTop || y > visBot) return;
@@ -316,6 +328,13 @@ function drawRows() {
       else if (s === READY) { ctx.fillStyle = hatch; ctx.fillRect(x0, y + 9, Math.max(w, 0.7), lo - y - 9); }
       else if (DEP.has(s)) { ctx.fillStyle = C.wait; ctx.fillRect(x0, lo - 1, w, 2.2); }
       else if (s !== 0) { ctx.fillStyle = C.idle; ctx.fillRect(x0, lo, w, 1); }
+    }
+    // every delay the analyser explains for this thread: a line under its row, click it for the story
+    for (const hit of HITS) {
+      if (hit.row !== i || hit.end < v0 || hit.start > v1) continue;
+      const x0 = Math.max(X(hit.start), G), x1 = Math.min(X(hit.end), W);
+      ctx.fillStyle = KIND_COLOR[D.findings[hit.f].kind] || (CAT[D.findings[hit.f].cause] || CAT.other)[1];
+      ctx.fillRect(x0, y + ROW - 3, Math.max(x1 - x0, 3), 2.5);
     }
     // gutter label
     ctx.fillStyle = C.sheet; ctx.fillRect(0, y, G - 1, ROW);
@@ -350,6 +369,26 @@ function drawRows() {
     }
   }
   ctx.fillStyle = C.rule; ctx.fillRect(G - 1, 0, 1, h);
+}
+
+// Stretches where the kernel dropped events: nothing in them can be trusted.
+function drawGaps(ctx, y, h) {
+  ctx.fillStyle = LOST;
+  for (const g of D.gaps || []) {
+    if (g[1] < v0 || g[0] > v1) continue;
+    const x0 = Math.max(X(g[0]), G), x1 = Math.min(X(g[1]), W);
+    ctx.fillRect(x0, y, Math.max(x1 - x0, 2), h - y);
+  }
+}
+function gapAt(t) {
+  const pad = 3 * (v1 - v0) / (W - G);
+  return (D.gaps || []).filter(g => t >= g[0] - pad && t <= g[1] + pad);
+}
+function hitAt(i, t) {            // the shortest explained delay of thread i that contains time t
+  let best = null;
+  for (const hit of HITS)
+    if (hit.row === i && hit.start <= t && t <= hit.end && (!best || hit.end - hit.start < best.end - best.start)) best = hit;
+  return best;
 }
 
 function arrow(ctx, x, y0, y1) {
@@ -392,7 +431,13 @@ for (const cv of [topCv, rows]) {
       setView(start[0] - dt, start[1] - dt); hideTip();
     } else tip(cv, e);
   });
-  cv.addEventListener("pointerup", () => { dragX = null; cv.classList.remove("dragging"); });
+  cv.addEventListener("pointerup", e => {
+    if (dragX != null && !moved && cv === rows) {          // a click, not a drag: explain the delay under it
+      const hit = hitAt(rowsShown[Math.floor(e.offsetY / ROW)], TT(e.offsetX));
+      if (hit) select({ f: hit.f, o: hit.o });
+    }
+    dragX = null; cv.classList.remove("dragging");
+  });
   cv.addEventListener("pointerleave", hideTip);
   cv.addEventListener("wheel", e => {
     const zoomIt = e.ctrlKey || e.metaKey || cv === topCv;
@@ -441,15 +486,24 @@ function find(flat, stride, t) {
 function tip(cv, e) {
   if (e.offsetX < G) return hideTip();
   const t = TT(e.offsetX);
+  const lost = gapAt(t);
+  if (lost.length) {
+    showTip(e, "<b>Trace data lost here.</b><br>The kernel dropped " + lost.reduce((a, g) => a + g[3], 0)
+      + " events (CPU " + [...new Set(lost.map(g => g[2]))].join(" and ") + "). What happened in this stretch is not known.");
+    return;
+  }
   if (cv === rows) {
     const i = rowsShown[Math.floor(e.offsetY / ROW)];
     if (i == null) return hideTip();
+    const hit = hitAt(i, t);
+    const late = hit ? "<br><b>" + (D.findings[hit.f].kind === "cannot_tell" ? "Delayed here, cause unknown" : "Delayed here")
+      + "</b> (" + fmt(hit.end - hit.start) + "). Click to see why." : "";
     const k = find(T[i].iv, 5, t); if (k < 0) return hideTip();
     const f = T[i].iv, s = f[k + 2];
     let extra = "";
     if (f[k + 4] >= 0) extra = "<br>Woken by " + esc(full(f[k + 4]));
     showTip(e, "<b>" + esc(full(i)) + "</b><br>" + esc(stateName(s)) + (f[k + 3] >= 0 ? " at priority " + f[k + 3] : "")
-      + " for " + fmt(f[k + 1] - f[k]) + "<br>from " + fmt(f[k]) + extra);
+      + " for " + fmt(f[k + 1] - f[k]) + "<br>from " + fmt(f[k]) + extra + late);
     return;
   }
   const y = e.offsetY;
@@ -481,18 +535,52 @@ function legendRows(tot) {
       + '</span><span class="v">' + fmt(tot[k]) + '</span>').join("") + "</div>";
 }
 
+function sideNotes() {
+  let h = "";
+  if (D.gaps && D.gaps.length)
+    h += '<p class="warn"><b>This trace is incomplete.</b> The kernel dropped ' + D.events_dropped.toLocaleString()
+      + " events in " + D.gaps.length + " place" + (D.gaps.length > 1 ? "s" : "") + " (shaded red on the timeline). "
+      + "A delay that touches one of them is listed as \u201ccannot tell\u201d, not explained."
+      + (D.damaged ? " This copy was damaged on purpose to show that: " + esc(D.damaged) + "." : "") + "</p>";
+  else if (D.loss_known === false)
+    h += '<p class="note">This trace was converted by an old kevdump, so it is not known whether the kernel dropped any events.</p>';
+  if (D.twin_of)
+    h += '<p class="note"><b>Fixed twin of <a href="#' + esc(D.twin_of) + '">' + esc(D.twin_of) + "</a>.</b> The same program "
+      + "with the fix really applied: " + esc(D.fix_applied) + ".</p>";
+  return h;
+}
+
 function renderSide() {
   const side = document.getElementById("side");
   if (!D.findings.length) {
-    side.innerHTML = '<h2>No latency problems found</h2><p class="empty">Every thread that waited was held up only by '
+    side.innerHTML = sideNotes() + "<h2>No latency problems found" + (D.gaps && D.gaps.length ? " in the complete parts" : "")
+      + '</h2><p class="empty">Every thread that waited was held up only by '
       + "more important work, normal scheduling, or its own sleep. Zoom in to look at any thread's timeline.</p>";
     return;
   }
-  side.innerHTML = "<h2>" + D.findings.length + " root cause" + (D.findings.length > 1 ? "s" : "") + " found</h2>"
-    + D.findings.map((f, fi) => {
+  const main = D.findings.map((f, fi) => [f, fi]).filter(([f]) => f.checked !== false);
+  const unch = D.findings.map((f, fi) => [f, fi]).filter(([f]) => f.checked === false);
+  const real = main.filter(([f]) => f.kind !== "cannot_tell").length, unsure = main.length - real;
+  let chips = [];
+  unch.forEach(([f, fi]) => f.occurrences.forEach((o, oi) => chips.push('<button class="occ" data-f="' + fi + '" data-o="' + oi
+    + '" aria-pressed="false" title="Show this stretch">' + esc(f.victim.split("/").pop()) + " " + (o.info.at_ms / 1000).toFixed(3) + " s</button>")));
+  const more = chips.length - 24;
+  const unchecked = !unch.length ? "" : '<section class="finding" id="fU" style="--k:#56616F">'
+    + '<div class="finding-head">Could not be checked</div>'
+    + '<p class="who">' + chips.length + " stretch" + (chips.length > 1 ? "es" : "") + " in " + unch.length + " thread"
+    + (unch.length > 1 ? "s" : "") + " touch lost trace data. Nothing wrong shows in what was recorded there, but one lost event "
+    + "can hide a real problem, so they are not cleared.</p>"
+    + '<div class="occs">' + chips.slice(0, 24).join("") + "</div>"
+    + (more > 0 ? '<p class="lost">and ' + more + " more, marked on the timeline</p>" : "")
+    + '<div class="more"><div class="story" id="stU" style="--k:#56616F"></div><div class="breakdown" id="bdU"></div></div></section>';
+  side.innerHTML = sideNotes() + "<h2>" + real + " root cause" + (real !== 1 ? "s" : "") + " found"
+    + (unsure ? ", " + unsure + " that cannot be told" : "") + "</h2>"
+    + main.map(([f, fi]) => {
       const k = KIND_COLOR[f.kind] || (CAT[f.cause] || CAT.other)[1];
-      const who = f.culprit ? esc(f.victim.split("/").pop()) + " was delayed by " + esc(f.culprit.split("/").pop())
-                            : esc(f.victim.split("/").pop()) + " was delayed by its own work";
+      const v = esc(f.victim.split("/").pop());
+      const who = f.kind === "cannot_tell" ? v + " was delayed, but the cause is not in the trace"
+                : f.culprit ? v + " was delayed by " + esc(f.culprit.split("/").pop())
+                            : v + " was delayed by its own work";
       const occ = f.occurrences.map((o, oi) => '<button class="occ" data-f="' + fi + '" data-o="' + oi
         + '" aria-pressed="false" title="Show this occurrence">' + (o.info.at_ms / 1000).toFixed(3) + " s</button>").join("");
       return '<section class="finding" id="f' + fi + '" style="--k:' + k + '">'
@@ -501,23 +589,47 @@ function renderSide() {
         + '<p class="lost">' + f.count + (f.count > 1 ? " times, " : " time, ") + fmt(f.lost_us) + " lost in total</p>"
         + (f.chain ? '<p class="chain">' + esc(f.chain).replace(/ -&gt; /g, " → ") + "</p>" : "")
         + '<div class="occs">' + occ + "</div>"
-        + '<div class="more"><div class="breakdown" id="bd' + fi + '"></div>'
+        + '<div class="more"><div class="story" id="st' + fi + '" style="--k:' + k + '"></div>'
+        + '<div class="breakdown" id="bd' + fi + '"></div>'
         + "<p><b>What happened.</b> " + esc(f.what) + "</p>"
         + (f.why ? "<p><b>Why.</b> " + esc(f.why) + "</p>" : "")
-        + (f.fix ? "<p><b>Fix.</b> " + esc(f.fix) + "</p>" : "") + "</div></section>";
-    }).join("");
+        + (f.fix ? "<p><b>Fix.</b> " + esc(f.fix) + "</p>" : "")
+        + (f.whatif ? "<p><b>What if it were fixed.</b> " + esc(f.whatif) + "</p>" : "") + "</div></section>";
+    }).join("") + unchecked;
   side.querySelectorAll(".finding-head").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: 0 }));
   side.querySelectorAll(".occ").forEach(b => b.onclick = () => select({ f: +b.dataset.f, o: +b.dataset.o }));
 }
 
 function select(s) {
   sel = s; onlyInvolved = true;
-  document.querySelectorAll(".finding").forEach(el => el.classList.toggle("open", !!s && el.id === "f" + s.f));
+  const un = !!s && D.findings[s.f].checked === false;      // a "could not be checked" stretch
+  document.querySelectorAll(".finding").forEach(el => el.classList.toggle("open", !!s && el.id === (un ? "fU" : "f" + s.f)));
   document.querySelectorAll(".occ").forEach(b => b.setAttribute("aria-pressed",
     String(!!s && +b.dataset.f === s.f && +b.dataset.o === s.o)));
   if (s) {
     const o = D.findings[s.f].occurrences[s.o];
-    const bd = document.getElementById("bd" + s.f);
+    const bd = document.getElementById(un ? "bdU" : "bd" + s.f), st = document.getElementById(un ? "stU" : "st" + s.f);
+    const f = D.findings[s.f], i = o.info;
+    let h = "";
+    if (un)
+      h = "<p><b>" + esc(f.victim.split("/").pop()) + ": could not be checked.</b> " + esc(f.what) + "</p>";
+    else if (f.kind === "cannot_tell")
+      h = "<p><b>Why was it late?</b> Cannot tell. The kernel dropped " + i.events_dropped
+        + " trace events during this delay, so what the other threads did is not recorded. Any cause named here would be a guess.</p>";
+    else {
+      h = "<p><b>Why was it late?</b> " + esc(i.story || "") + "</p>";
+      if (i.predicted_us != null) {
+        h += '<p><b>What if it were fixed?</b> Predicted: about <span class="num">' + fmt(i.predicted_us)
+          + "</span> instead of " + fmt(o.end - o.start) + ".";
+        if (i.twin_us != null)
+          h += ' Checked: the fixed program was really run and measured <span class="num">' + fmt(i.twin_us) + "</span>.";
+        h += "</p>";
+      } else if (f.cause === "own_execution")
+        h += "<p><b>What if it were fixed?</b> No change of priority or lock can fix this one: the job's own work is longer than its deadline."
+          + (i.twin_us != null ? ' With the slow work removed, the real re-run measured <span class="num">' + fmt(i.twin_us) + "</span>." : "") + "</p>";
+      if (D.twin) h += '<p><a href="#' + esc(D.twin) + '">Open the recording of the fixed program</a></p>';
+    }
+    st.innerHTML = h;
     bd.innerHTML = "<p><b>This occurrence.</b> " + fmt(o.end - o.start) + " from " + fmt(o.start) + ", split by cause:</p>" + legendRows(o.totals);
     const pad = (o.end - o.start) * 0.18 + 50;
     relayout();
@@ -532,11 +644,16 @@ function relayout() { if (!D) return; computeRows(); size(); draw(); }
 function boot(d) {
   D = d; DEP = new Set(D.dependency); RUNNING = D.running; READY = D.ready; T = D.threads; N = T.length;
   v0 = 0; v1 = D.duration; sel = null; onlyInvolved = true;
+  HITS = [];
+  D.findings.forEach((f, fi) => f.occurrences.forEach((o, oi) =>
+    HITS.push({ f: fi, o: oi, row: o.chain[0], start: o.start, end: o.end })));
   document.getElementById("title").textContent = D.trace;
   document.title = D.trace + " latency timeline";
   document.getElementById("facts").innerHTML = "<span>" + fmt(D.duration) + " traced</span><span>" + D.cpus_n
-    + " CPUs</span><span>" + D.events.toLocaleString() + " kernel events</span><span>" + N + " threads</span>";
-  document.querySelectorAll("#tracenav a").forEach(a => a.setAttribute("aria-current", String(a.dataset.t === D.trace)));
+    + " CPUs</span><span>" + D.events.toLocaleString() + " kernel events</span><span>" + N + " threads</span>"
+    + (D.events_dropped ? '<span style="color:var(--inversion)">' + D.events_dropped.toLocaleString() + " events lost</span>" : "");
+  document.querySelectorAll("#tracenav a").forEach(a => a.setAttribute("aria-current",
+    String(a.dataset.t === D.trace || a.dataset.t === D.twin_of)));
   renderSide();
   relayout();
   if (D.findings.length) select({ f: 0, o: 0 });
@@ -557,7 +674,7 @@ function route() {
 }
 if (TRACES.length) {
   const nav = document.getElementById("tracenav");
-  nav.innerHTML = TRACES.map(t => '<a href="#' + esc(t.name) + '" data-t="' + esc(t.name) + '" title="'
+  nav.innerHTML = TRACES.filter(t => !t.twin_of).map(t => '<a href="#' + esc(t.name) + '" data-t="' + esc(t.name) + '" title="'
     + esc(t.what) + '">' + esc(t.label) + "</a>").join("");
   nav.hidden = false;
 }
@@ -567,6 +684,7 @@ document.getElementById("key").innerHTML =
   + '<span><i class="sw" style="background:repeating-linear-gradient(135deg,' + C.ready + ' 0 1.5px,rgba(217,154,0,.25) 1.5px 4px)"></i>ready, waiting for a CPU</span>'
   + '<span><i class="sw" style="height:2px;background:' + C.wait + '"></i>blocked on another thread</span>'
   + '<span><i class="sw" style="height:1px;background:' + C.idle + '"></i>sleeping or idle</span>'
+  + '<span><i class="sw" style="height:3px;background:' + CAT.priority_inversion[1] + '"></i>a delay: click it to see why</span>'
   + '<span class="hint">Drag to pan. Ctrl+scroll or W/S to zoom.</span>';
 
 if (D) boot(D);

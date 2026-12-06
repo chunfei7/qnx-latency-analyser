@@ -22,7 +22,8 @@ def main(argv=None) -> int:
     ap.add_argument("expected")
     ap.add_argument("--md")
     a = ap.parse_args(argv)
-    run_dirs = sorted(d for d in glob.glob(os.path.join(a.runs, "r*")) if os.path.isdir(d))
+    run_dirs = sorted((d for d in glob.glob(os.path.join(a.runs, "r*")) if os.path.isdir(d)),
+                      key=lambda d: int(os.path.basename(d)[1:]))
     specs = [json.load(open(p)) for p in sorted(glob.glob(os.path.join(a.expected, "*.json")))]
     lines = ["# Repeat runs: is the answer stable?", "",
              "Each workload was captured %d more times, each a fresh run on the QNX VM, "
@@ -53,6 +54,15 @@ def main(argv=None) -> int:
             continue
         for i, exp in enumerate(spec["expect"]):
             rows = [r["rows"][i] for _, r in res]
+            for (d, _), row in zip(res, rows):
+                if row.get("extra_real_jobs"):
+                    real += row["extra_real_jobs"]
+                    real_lines.append("- %s, %s: %d more late job(s) of %s that nobody planted. The "
+                                      "program's own stopwatch confirms each was late. The analyser "
+                                      "says the job's own work took longer than usual, which is all "
+                                      "that can be seen from inside a VM when the host pauses it."
+                                      % (os.path.basename(d), spec["workload"], row["extra_real_jobs"],
+                                         exp["victim"]))
             found = ", ".join("%s/%s" % (row.get("got_count", 0), row["want_count"]) for row in rows)
             errs = [row.get("wait_err_us_max") or row.get("response_err_us_max") for row in rows]
             errs = [e for e in errs if e is not None]

@@ -1,0 +1,8 @@
+{
+ "workload": "h6_mixed_fixed",
+ "twin_of": "h6_mixed",
+ "planted": "nothing: the same threads and work as h6_mixed, with the bug corrected (the lock inside the server is a priority-inheritance mutex instead of a semaphore)",
+ "fix_applied": "the lock inside the server is a priority-inheritance mutex instead of a semaphore",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from h6_mixed is checked against."
+}

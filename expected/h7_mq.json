@@ -1,0 +1,17 @@
+{
+ "workload": "h7_mq",
+ "planted": "H_consumer (prio 30) waits in mq_receive on a POSIX message queue for L_producer (prio 10), which needs 6 ms of CPU before it sends while M_hog (prio 20) burns 15 ms, 5 rounds",
+ "expect": [
+  {
+   "kind": "priority_inversion",
+   "victim": "H_consumer",
+   "culprit": "M_hog",
+   "holder": "L_producer",
+   "chain": "H_consumer [MQ_RECEIVE] -> L_producer",
+   "count": "measured",
+   "fired_wait_us": 10000,
+   "culprit_cpu_us": 15000
+  }
+ ],
+ "notes": "Held-out. Added after the first version of the analyser, which missed it: a thread blocked in mq_receive was not treated as waiting on another thread. A message queue has no owner, so nothing boosts the producer."
+}

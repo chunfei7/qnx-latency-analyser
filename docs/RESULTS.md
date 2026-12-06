@@ -9,16 +9,26 @@ For deadline misses the analyser needs the program's job markers to know each de
 | Workload | Expected | Reported | Found / fired | Timing check | Real but not planted | False positives | Result |
 |---|---|---|---|---|---|---|---|
 | h1_timeout | nothing | nothing | - | - | 0 | 0 | PASS |
-| h2_condvar | priority inversion: H_consumer by M_hog | yes | 5/5 | wait within 18 us of self-measured; culprit's share [15152, 15304, 15205, 15819, 15302] us (at least 15000 expected) | 0 | 0 | PASS |
-| h3_mutex_none | priority inversion: H_control by M_hog | yes | 5/5 | wait within 14 us of self-measured; culprit's share [15168, 15197, 15195, 15690, 15582] us (at least 15000 expected) | 0 | 0 | PASS |
-| h4_smp | priority inversion: H_control by M_hog and M_hog2 | yes | 5/5 | wait within 82 us of self-measured; culprit's share [15484, 15204, 15190, 15245, 15209] us (at least 10000 expected) | 0 | 0 | PASS |
+| h2_condvar | priority inversion: H_consumer by M_hog | yes | 5/5 | wait within 39 us of self-measured; culprit's share [15143, 15349, 15165, 15136, 15054] us (at least 15000 expected) | 0 | 0 | PASS |
+| h2_condvar_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
+| h3_mutex_none | priority inversion: H_control by M_hog | yes | 5/5 | wait within 100 us of self-measured; culprit's share [15313, 15443, 15537, 15545, 15122] us (at least 15000 expected) | 0 | 0 | PASS |
+| h3_mutex_none_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
+| h4_smp | priority inversion: H_control by M_hog and M_hog2 | yes | 5/5 | wait within 52 us of self-measured; culprit's share [15094, 15199, 15334, 15186, 15149] us (at least 10000 expected) | 0 | 0 | PASS |
+| h4_smp_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
 | h5_rr | nothing | nothing | - | - | 0 | 0 | PASS |
-| h6_mixed | priority inversion: H_client by M_hog | yes | 5/5 | wait within 9 us of self-measured; culprit's share [15055, 15126, 15158, 15239, 15424] us (at least 15000 expected) | 0 | 0 | PASS |
-| w1_sem_inversion | priority inversion: H_control by M_hog | yes | 5/5 | wait within 19 us of self-measured; culprit's share [15425, 15106, 15299, 15315, 15600] us (at least 15000 expected) | 0 | 0 | PASS |
-| w2_msg_chain | priority inversion: H_client by M_hog | yes | 5/5 | wait within 18 us of self-measured; culprit's share [15280, 15143, 15191, 15293, 15501] us (at least 15000 expected) | 0 | 0 | PASS |
+| h6_mixed | priority inversion: H_client by M_hog | yes | 5/5 | wait within 20 us of self-measured; culprit's share [15498, 15435, 15307, 15226, 15274] us (at least 15000 expected) | 0 | 0 | PASS |
+| h6_mixed_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
+| h7_mq | priority inversion: H_consumer by M_hog | yes | 5/5 | wait within 14 us of self-measured; culprit's share [15367, 15118, 15306, 15483, 15207] us (at least 15000 expected) | 0 | 0 | PASS |
+| h7_mq_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
+| w1_sem_inversion | priority inversion: H_control by M_hog | yes | 5/5 | wait within 10 us of self-measured; culprit's share [15184, 15694, 15182, 15263, 15210] us (at least 15000 expected) | 0 | 0 | PASS |
+| w1_sem_inversion_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
+| w2_msg_chain | priority inversion: H_client by M_hog | yes | 5/5 | wait within 14 us of self-measured; culprit's share [15428, 15324, 15286, 15242, 15350] us (at least 15000 expected) | 0 | 0 | PASS |
+| w2_msg_chain_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
 | w3_same_prio_hog | same priority starvation: sensor by batch | yes | 5/5 | - | 0 | 0 | PASS |
-| w3_same_prio_hog | deadline miss: sensor by batch | yes | 25/25 | response within 51 us of self-measured; same jobs: yes | 0 | 0 | PASS |
-| w4_deadline_miss | deadline miss: ctrl_loop by itself | yes | 5/5 | response within 21 us of self-measured; same jobs: yes | 0 | 0 | PASS |
+| w3_same_prio_hog | deadline miss: sensor by batch | yes | 25/25 | response within 6 us of self-measured; same jobs: yes | 0 | 0 | PASS |
+| w3_same_prio_hog_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
+| w4_deadline_miss | deadline miss: ctrl_loop by itself | yes | 5/5 | response within 36 us of self-measured; same jobs: yes | 0 | 0 | PASS |
+| w4_deadline_miss_fixed | nothing | nothing | - | - | 0 | 0 | PASS |
 | w5_control | nothing | nothing | - | - | 0 | 0 | PASS |
 
 ## Real but not planted (confirmed by the program's own stopwatch)
@@ -29,5 +39,8 @@ For deadline misses the analyser needs the program's job markers to know each de
 
 - h1_timeout: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but B_worker, at the same priority, kept the CPU.
 - h3_mutex_none: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
+- h4_smp: Starved by an equal-priority thread, victim tracelogger/tid4 - tid4 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
 - h6_mixed: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
+- h7_mq: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_producer, at the same priority, kept the CPU.
 - w1_sem_inversion: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but L_logger, at the same priority, kept the CPU.
+- w2_msg_chain: Starved by an equal-priority thread, victim tracelogger/tid3 - tid3 (priority 10) was ready to run but srvB, at the same priority, kept the CPU.

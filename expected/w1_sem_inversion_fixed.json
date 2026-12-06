@@ -1,0 +1,8 @@
+{
+ "workload": "w1_sem_inversion_fixed",
+ "twin_of": "w1_sem_inversion",
+ "planted": "nothing: the same threads and work as w1_sem_inversion, with the bug corrected (the semaphore is replaced by a mutex, which lends H_control's priority to L_logger)",
+ "fix_applied": "the semaphore is replaced by a mutex, which lends H_control's priority to L_logger",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from w1_sem_inversion is checked against."
+}

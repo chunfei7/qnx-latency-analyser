@@ -1,0 +1,8 @@
+{
+ "workload": "w4_deadline_miss_fixed",
+ "twin_of": "w4_deadline_miss",
+ "planted": "nothing: the same threads and work as w4_deadline_miss, with the bug corrected (the slow job is removed, so every job fits its 10 ms deadline)",
+ "fix_applied": "the slow job is removed, so every job fits its 10 ms deadline",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from w4_deadline_miss is checked against."
+}

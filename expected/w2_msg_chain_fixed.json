@@ -1,0 +1,8 @@
+{
+ "workload": "w2_msg_chain_fixed",
+ "twin_of": "w2_msg_chain",
+ "planted": "nothing: the same threads and work as w2_msg_chain, with the bug corrected (srvB's channel no longer has _NTO_CHF_FIXED_PRIORITY, so srvB serves at the client's priority)",
+ "fix_applied": "srvB's channel no longer has _NTO_CHF_FIXED_PRIORITY, so srvB serves at the client's priority",
+ "expect": [],
+ "notes": "Fixed twin. Must be reported clean. Its stopwatch times are what the what-if prediction made from w2_msg_chain is checked against."
+}
