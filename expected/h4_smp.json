@@ -1,0 +1,20 @@
+{
+ "workload": "h4_smp",
+ "planted": "the w1 semaphore inversion with no thread pinned to a CPU: M_hog and M_hog2 (prio 20) each take one of the two CPUs for 15 ms, so L_logger (prio 10) cannot run anywhere, 5 rounds",
+ "expect": [
+  {
+   "kind": "priority_inversion",
+   "victim": "H_control",
+   "culprits": [
+    "M_hog",
+    "M_hog2"
+   ],
+   "holder": "L_logger",
+   "chain": "H_control [SEM] -> L_logger",
+   "count": "measured",
+   "fired_wait_us": 10000,
+   "culprit_cpu_us": 10000
+  }
+ ],
+ "notes": "Held-out. Every w* program is pinned to CPU 0; this is the only two-CPU case. Both hogs must be named. On two CPUs L_logger is only kept off the CPU while BOTH hogs are running, and whenever one hog is briefly interrupted L gets that CPU. So the inversion can be shorter than the 15 ms each hog burns (14.1 ms in one repeat run, where the program's own stopwatch was shorter by the same amount). The check here is therefore 'at least 10 ms blamed on the two hogs', plus the usual match with the stopwatch."
+}

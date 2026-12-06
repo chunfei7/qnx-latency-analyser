@@ -1,0 +1,17 @@
+{
+ "workload": "h3_mutex_none",
+ "planted": "H_control (prio 30) waits on a mutex created with PTHREAD_PRIO_NONE (inheritance off) held by L_logger (prio 10) while M_hog (prio 20) burns 15 ms, 5 rounds",
+ "expect": [
+  {
+   "kind": "priority_inversion",
+   "victim": "H_control",
+   "culprit": "M_hog",
+   "holder": "L_logger",
+   "chain": "H_control [MUTEX] -> L_logger",
+   "count": "measured",
+   "fired_wait_us": 10000,
+   "culprit_cpu_us": 15000
+  }
+ ],
+ "notes": "Held-out. The same inversion as w1 through a different kernel object."
+}

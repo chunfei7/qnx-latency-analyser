@@ -1,0 +1,6 @@
+{
+ "workload": "h5_rr",
+ "planted": "nothing: rr_a and rr_b (prio 20, SCHED_RR) each need 40 ms of CPU at the same time and take turns, one 4 ms timeslice each",
+ "expect": [],
+ "notes": "Held-out. Tests that round-robin sharing between equal threads is not reported as starvation."
+}

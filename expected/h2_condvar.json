@@ -1,0 +1,17 @@
+{
+ "workload": "h2_condvar",
+ "planted": "H_consumer (prio 30) waits on a condition variable for L_producer (prio 10), which needs 6 ms of CPU while M_hog (prio 20) burns 15 ms, 5 rounds",
+ "expect": [
+  {
+   "kind": "priority_inversion",
+   "victim": "H_consumer",
+   "culprit": "M_hog",
+   "holder": "L_producer",
+   "chain": "H_consumer [CONDVAR] -> L_producer",
+   "count": "measured",
+   "fired_wait_us": 10000,
+   "culprit_cpu_us": 15000
+  }
+ ],
+ "notes": "Held-out. No lock is misused here; the design puts a high-priority thread behind a low-priority producer. The advice must be about the producer's priority, not about the lock type."
+}

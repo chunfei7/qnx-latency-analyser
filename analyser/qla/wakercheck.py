@@ -1,0 +1,152 @@
+"""Independent check of the "who woke whom" rule, using kernel-call events.
+
+The analyser decides who a blocked thread was waiting for from one fact: the
+thread that was running on the CPU where the kernel logged "T is READY".
+The analyser never looks at kernel-call events. This script does, to test
+that rule from the outside.
+
+The trace also records every kernel call: KER_ENTER when a thread enters the
+kernel, KER_EXIT when it comes back. If the rule is right, then at the
+moment a thread stops waiting on a semaphore, the thread we named as its
+waker must be in the middle of a SyncSemPost call (entered, not yet exited).
+For a mutex it must be SyncMutexUnlock, for a reply MsgReply, and so on.
+
+For every wait of a workload thread that the analyser gave a waker, this
+script looks up which kernel call the waker was inside at that instant and
+sorts the wake-up into one of three bins:
+
+  matching call   the waker was inside the kernel call that wakes this kind
+                  of wait: the rule is confirmed
+  by procnto      the waker is a procnto thread answering a system request
+                  (opening a file, creating a thread). procnto's own threads
+                  work inside the kernel and log no kernel calls, so these
+                  cannot be checked this way
+  unexplained     anything else: the rule named a thread that was not doing
+                  a matching call
+
+Usage: python3 -m qla.wakercheck [--md docs/WAKERS.md] traces/*.jsonl.gz
+"""
+from __future__ import annotations
+
+import bisect
+import sys
+from collections import Counter, defaultdict
+
+from . import model, trace
+from .trace import C_KERCALLENTER
+
+# Kernel call numbers (low 7 bits of the event code), as traceprinter names them.
+CALLS = {11: "MsgSendv", 12: "MsgSendvnc", 13: "MsgError", 14: "MsgReceivev", 15: "MsgReplyv",
+         81: "SyncMutexUnlock", 82: "SyncCondvarWait", 83: "SyncCondvarSignal",
+         84: "SyncSemPost", 85: "SyncSemWait"}
+# Which kernel calls can end which kind of wait. A thread that starts waiting
+# on a condition variable gives up its mutex, so SyncCondvarWait can wake a
+# thread blocked on that mutex.
+WAKES = {"SEM": {"SyncSemPost"}, "MUTEX": {"SyncMutexUnlock", "SyncCondvarWait"},
+         "CONDVAR": {"SyncCondvarSignal"}, "REPLY": {"MsgReplyv", "MsgError"},
+         "SEND": {"MsgReceivev"}}
+
+
+def check(path: str) -> dict:
+    tr = trace.load(path)
+    m = model.build(tr)
+    name = path.rsplit("/", 1)[-1].split(".")[0]
+    # Kernel-call events carry no thread id: the caller is whoever is on that
+    # CPU at that moment. Build, per thread, the list of calls it was inside:
+    # (entered, left, call number). A thread can be switched out in the middle
+    # of a call (QNX 8 kernel calls can wait for a kernel lock), so "inside a
+    # call" has to be tracked per thread, not per CPU.
+    span_starts = {c: [s.start for s in v] for c, v in m.cpus.items()}
+
+    def on_cpu(cpu, t):
+        i = bisect.bisect_right(span_starts.get(cpu, []), t) - 1
+        return m.cpus[cpu][i].key if i >= 0 else None
+
+    calls = defaultdict(list)                    # thread -> [[t_enter, t_exit, number]]
+    for k in sorted(tr.kercall_events, key=lambda k: k["t"]):
+        who = on_cpu(k["cpu"], k["t"])
+        if who is None:
+            continue
+        if k["c"] == C_KERCALLENTER:
+            calls[who].append([k["t"], None, k["e"] & 0x7f])
+        elif calls[who] and calls[who][-1][1] is None:
+            calls[who][-1][1] = k["t"]
+    starts = {w: [c[0] for c in v] for w, v in calls.items()}
+
+    def call_at(who, t):
+        i = bisect.bisect_right(starts.get(who, []), t) - 1
+        if i < 0:
+            return None
+        t_in, t_out, no = calls[who][i]
+        return CALLS.get(no, "call %d" % no) if t_out is None or t <= t_out else None
+
+    bins, by_state, odd = Counter(), Counter(), []
+    for key, tl in m.threads.items():
+        if tr.pname(key[0]) != name:
+            continue
+        for i, iv in enumerate(tl.intervals[:-1]):
+            if iv.state_name not in WAKES or iv.waker is None:
+                continue
+            if iv.waker[0] == model.PROCNTO_PID:
+                bins["procnto"] += 1
+                continue
+            call = call_at(iv.waker, iv.end)
+            if call in WAKES[iv.state_name]:
+                bins["matching"] += 1
+                by_state[(iv.state_name, call)] += 1
+            else:
+                bins["unexplained"] += 1
+                odd.append("%s left %s at %.3f ms, waker %s, %s" % (
+                    tr.label(key), iv.state_name, tr.rel_ms(iv.end), tr.label(iv.waker),
+                    "inside " + call if call else "not inside a kernel call"))
+    return {"trace": name, "bins": bins, "by_state": by_state, "odd": odd,
+            "kercalls": len(tr.kercall_events)}
+
+
+def markdown(rows: list[dict]) -> str:
+    out = ["# Check: was the waker really the waker?", "",
+           "Generated by `python3 -m qla.wakercheck --md docs/WAKERS.md traces/*.jsonl.gz`.", "",
+           "The analyser says thread W woke thread T when W was running on the CPU where the "
+           "kernel logged \"T is READY\". It never reads kernel-call events. This check does: "
+           "for every wait of a workload thread, was W, at that instant, inside the kernel call "
+           "that ends that kind of wait (SyncSemPost for a semaphore, SyncMutexUnlock for a "
+           "mutex, MsgReply for a message, ...)?", "",
+           "| Trace | Wake-ups by a user thread | Inside the matching kernel call | Unexplained | "
+           "By procnto (cannot be checked) |",
+           "|---|---|---|---|---|"]
+    tot = Counter()
+    kinds = Counter()
+    for r in rows:
+        b = r["bins"]
+        tot.update(b)
+        kinds.update(r["by_state"])
+        out.append("| %s | %d | %d | %d | %d |" % (r["trace"], b["matching"] + b["unexplained"],
+                                                  b["matching"], b["unexplained"], b["procnto"]))
+    out.append("| **all** | **%d** | **%d** | **%d** | **%d** |" % (
+        tot["matching"] + tot["unexplained"], tot["matching"], tot["unexplained"], tot["procnto"]))
+    out += ["", "Confirmed wake-ups by kind of wait and kernel call:", ""]
+    for (st, call), n in sorted(kinds.items(), key=lambda x: -x[1]):
+        out.append("- %s ended by %s: %d" % (st, call, n))
+    out += ["", "\"By procnto\" are waits for a system service (opening a file, creating a "
+            "thread). procnto's threads work inside the kernel and log no kernel calls, so the "
+            "rule cannot be confirmed for them this way.", "", "## Unexplained", ""]
+    odd = [o for r in rows for o in r["odd"]]
+    out += ["- " + o for o in odd] or ["- none"]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None) -> int:
+    argv = list(argv or sys.argv[1:])
+    md = None
+    if argv[:1] == ["--md"]:
+        md, argv = argv[1], argv[2:]
+    rows = [check(p) for p in argv]
+    text = markdown(rows)
+    print(text)
+    if md:
+        open(md, "w").write(text)
+    return 0 if not any(r["odd"] for r in rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,6 @@
+{
+ "workload": "h1_timeout",
+ "planted": "nothing: V_waiter (prio 30) waits 8 ms on a semaphore that nobody posts and the wait ends by timeout, while B_worker (10) and M_task (20) do ordinary work",
+ "expect": [],
+ "notes": "Held-out. Tests that a wait ended by a timeout is not mistaken for waiting on another thread."
+}

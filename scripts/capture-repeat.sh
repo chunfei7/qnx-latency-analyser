@@ -14,4 +14,7 @@ for k in $(seq 1 "$N"); do
   scripts/capture.sh w3_same_prio_hog 5
   scripts/capture.sh w4_deadline_miss 5
   scripts/capture.sh w5_control       9
+  for h in h1_timeout h2_condvar h3_mutex_none h4_smp h5_rr h6_mixed; do
+    scripts/capture.sh $h 3
+  done
 done

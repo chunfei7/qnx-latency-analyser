@@ -19,7 +19,10 @@ thread we started from (the victim):
   own_execution      the victim's own running time
   dependency_work    a thread the victim waited on was running (legitimate)
   higher_priority    preempted by something more important than the victim
-  same_priority      preempted by something exactly as important
+  same_priority      kept off the CPU by an equally important SCHED_FIFO
+                     thread, which never has to give the CPU up
+  round_robin        sharing the CPU in time slices with an equally important
+                     round-robin thread (by design, not a fault)
   priority_inversion a thread the victim waited on was preempted by something
                      LESS important than the victim
 """
@@ -33,6 +36,15 @@ from .trace import (READY, RUNNING, STATE_NAMES, UEV_JOB_BEGIN, UEV_JOB_END,
                     UEV_TASK_INFO)
 
 MAX_DEPTH = 8
+# Policies whose threads hand the CPU to an equal-priority thread every
+# timeslice: SCHED_RR and SCHED_OTHER (which QNX treats as round-robin).
+ROUND_ROBIN = {2, 3}
+# Right after thread W wakes thread T, W is still on the CPU finishing its
+# kernel call, so T sits READY "behind" W for a moment. In our traces that
+# moment is about 1 us (longest seen: 0.33 ms). Up to this limit it is
+# counted as dispatch latency; if W keeps the CPU longer, W is simply
+# running instead of T and is judged like any other thread.
+HANDOFF_MAX_US = 500.0
 
 
 @dataclass
@@ -47,6 +59,7 @@ class Piece:
     path: tuple                    # ((key, state), ...) from the victim down to `thread`
     culprit: tuple[int, int] | None = None
     culprit_prio: int | None = None
+    culprit_policy: int | None = None
     cpu: int | None = None
     category: str = ""
     handoff: bool = False          # READY just after being woken; culprit is the waker
@@ -79,8 +92,9 @@ def explain(m: Model, key, a: int, b: int, depth: int = 0, path: tuple = ()) -> 
                 if ss > covered:
                     out.append(Piece(covered, ss, "waiting", key, depth, iv.prio, "READY", path, cpu=cpu))
                 out.append(Piece(ss, se, "preempted", key, depth, iv.prio, "READY", path,
-                                 culprit=sp.key, culprit_prio=sp.prio, cpu=cpu,
-                                 handoff=(sp.key == last_waker)))
+                                 culprit=sp.key, culprit_prio=sp.prio,
+                                 culprit_policy=sp.policy, cpu=cpu,
+                                 handoff=(sp.key == last_waker and ss == iv.start)))
                 covered = se
             if covered < e:
                 out.append(Piece(covered, e, "waiting", key, depth, iv.prio, "READY", path, cpu=cpu))
@@ -101,7 +115,7 @@ def classify(m: Model, pieces: list[Piece], victim_prio: int | None) -> None:
             p.category = "own_execution" if p.depth == 0 else "dependency_work"
         elif p.kind == "preempted":
             in_chain = p.culprit in {k for k, _ in p.path} or p.culprit == p.thread
-            if m.is_idle(p.culprit) or p.handoff:
+            if m.is_idle(p.culprit) or (p.handoff and m.trace.us(p.dur) <= HANDOFF_MAX_US):
                 # The CPU was idle, or the thread that just woke us was still
                 # finishing its kernel call: dispatch latency, nobody's fault.
                 p.category = "scheduling"
@@ -112,7 +126,8 @@ def classify(m: Model, pieces: list[Piece], victim_prio: int | None) -> None:
             elif p.culprit_prio > victim_prio:
                 p.category = "higher_priority"
             elif p.culprit_prio == victim_prio:
-                p.category = "same_priority"
+                p.category = ("round_robin" if p.culprit_policy in ROUND_ROBIN
+                              else "same_priority")
             elif p.depth >= 1:
                 p.category = "priority_inversion"
             else:

@@ -1,0 +1,17 @@
+{
+ "workload": "h6_mixed",
+ "planted": "H_client (prio 30) sends a message to server, which waits for a semaphore held by L_logger (prio 10) while M_hog (prio 20) burns 15 ms, 5 rounds",
+ "expect": [
+  {
+   "kind": "priority_inversion",
+   "victim": "H_client",
+   "culprit": "M_hog",
+   "holder": "L_logger",
+   "chain": "H_client [REPLY] -> server [SEM] -> L_logger",
+   "count": "measured",
+   "fired_wait_us": 10000,
+   "culprit_cpu_us": 15000
+  }
+ ],
+ "notes": "Held-out. A chain through two different mechanisms: a message, then a semaphore."
+}

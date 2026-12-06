@@ -11,6 +11,7 @@ CATEGORY_WORDS = {
     "dependency_work": "work it was waiting for",
     "higher_priority": "more important threads",
     "same_priority": "an equally important thread",
+    "round_robin": "sharing the CPU round-robin with equally important threads",
     "priority_inversion": "a less important thread (priority inversion)",
     "lower_priority": "a less important thread on another CPU",
     "blocked": "waiting on something else",
@@ -18,6 +19,9 @@ CATEGORY_WORDS = {
     "scheduling": "scheduler dispatch",
     "other": "other",
 }
+
+
+ALSO_SHARE = 0.25     # name a second culprit if it cost at least this much of the main one
 
 
 def _top(culprits: dict) -> tuple | None:
@@ -47,6 +51,11 @@ def group(findings: list[Finding]) -> list[dict]:
                 for c, cyc in f.detail["culprits"].items():
                     total[c] = total.get(c, 0) + cyc
             g["culprit"] = _top(total)
+            # On several CPUs (or from round to round) more than one thread can
+            # be to blame. Name every one with a real share, not only the biggest.
+            g["also"] = sorted((c for c in total if c != g["culprit"]
+                                and total[c] >= ALSO_SHARE * total[g["culprit"]]),
+                               key=lambda c: -total[c])
     return list(groups.values())
 
 
@@ -85,14 +94,22 @@ def describe(m: Model, g: dict) -> dict:
         hprio = f0.detail["holder_prio"]
         lost = [tr.us(f.detail["inversion_cycles"]) for f in fs]
         mech = _mechanism(via)
+        named = [g["culprit"]] + list(g.get("also", []))
+        also_prio = {k: next((p.culprit_prio for f in fs for p in f.pieces if p.culprit == k), None)
+                     for k in named[1:]}
+        who = " and ".join(["%s (priority %s)" % (c, cprio)]
+                           + ["%s (priority %s)" % (tr.tname(k), also_prio[k]) for k in named[1:]])
+        out["also"] = [tr.label(k) for k in named[1:]]
+        out["also_prio"] = [also_prio[k] for k in named[1:]]
         out.update(
             title="Priority inversion through a %s" % mech,
             lost_us=sum(lost),
             chain=" -> ".join("%s [%s]" % (tr.tname(k), s) for k, s in zip(chain, via))
                   + " -> %s" % holder,
             what=("%s (priority %s) waited on %s (priority %s). While %s was ready to run, "
-                  "the CPU went to %s (priority %s), which is less important than %s."
-                  % (v, f0.victim_prio, holder, hprio, holder, c, cprio, v)),
+                  "the CPU went to %s, which %s less important than %s."
+                  % (v, f0.victim_prio, holder, hprio, holder, who,
+                     "are" if len(named) > 1 else "is", v)),
             why={
                 "semaphore": "A semaphore has no owner, so QNX cannot lend %s's priority to "
                              "%s. Priority inheritance only works for mutexes." % (v, holder),
@@ -115,10 +132,10 @@ def describe(m: Model, g: dict) -> dict:
             }.get(mech, ""),
             occurrences=[{"at_ms": tr.rel_ms(f.start), "waited_us": tr.us(f.end - f.start),
                           "inversion_us": tr.us(f.detail["inversion_cycles"]),
-                          "main_culprit_us": tr.us(f.detail["culprits"].get(g["culprit"], 0)),
+                          "main_culprit_us": tr.us(sum(f.detail["culprits"].get(k, 0) for k in named)),
                           "other_culprits": {tr.label(k): round(tr.us(cyc), 1)
                                              for k, cyc in f.detail["culprits"].items()
-                                             if k != g["culprit"]}} for f in fs])
+                                             if k not in named}} for f in fs])
     elif g["kind"] == "same_priority_starvation":
         lost = [tr.us(f.detail["same_priority_cycles"]) for f in fs]
         out.update(
@@ -152,10 +169,13 @@ def describe(m: Model, g: dict) -> dict:
                     % (v, f0.detail["deadline_us"] / 1000, len(fs), CATEGORY_WORDS.get(cause, cause),
                        (": %s (priority %s)" % (c, cprio)) if c else ""))
             why = {"same_priority": "An equal-priority SCHED_FIFO thread held the CPU.",
+                   "round_robin": "Equal-priority round-robin threads take turns on the CPU, "
+                                  "one timeslice each, so the job did not get enough of it in time.",
                    "higher_priority": "More important threads used the CPU.",
                    "priority_inversion": "A less important thread delayed work the job waited on."
                    }.get(cause, "")
             fix = {"same_priority": "Give %s a lower priority than %s." % (c, v),
+                   "round_robin": "Give %s a higher priority than the threads it shares with." % v,
                    "higher_priority": "Check the priority assignment or the CPU budget."
                    }.get(cause, "")
         out.update(title="Missed deadlines (%s)" % CATEGORY_WORDS.get(cause, cause),
@@ -182,7 +202,9 @@ def text(m: Model, causes: list[dict]) -> str:
                         d["lost_us"] / 1000))
         lines.append("    Victim:  %s (priority %s)" % (d["victim"], d["victim_prio"]))
         if d.get("culprit"):
-            lines.append("    Culprit: %s (priority %s)" % (d["culprit"], d["culprit_prio"]))
+            lines.append("    Culprit: %s (priority %s)" % (d["culprit"], d["culprit_prio"])
+                         + "".join(" and %s (priority %s)" % (a, p)
+                                   for a, p in zip(d.get("also", []), d.get("also_prio", []))))
         if d.get("chain"):
             lines.append("    Chain:   %s" % d["chain"])
         lines.append("    What:    %s" % d["what"])

@@ -16,17 +16,22 @@ RUN, READY, REPLY, SEND, NANOSLEEP, SEM, JOIN, RECEIVE = 1, 2, 6, 4, 12, 17, 15,
 APP = 10                      # pid of the made-up application
 IDLE = (1, 1)                 # procnto's idle thread
 L, M, H, A, B = (APP, 1), (APP, 2), (APP, 3), (APP, 4), (APP, 5)
-NAMES = {L: "L", M: "M", H: "H", A: "srvA", B: "srvB", IDLE: "idle"}
+M2 = (APP, 6)
+CLOCK = (1, 2)                # procnto's per-CPU clock thread: it ends waits that time out
+FIFO, RR = 1, 2               # scheduling policies, as in <sched.h>
+NAMES = {L: "L", M: "M", H: "H", A: "srvA", B: "srvB", IDLE: "idle", M2: "M2",
+         CLOCK: "clock_cpu_0"}
 TRACES = os.path.join(os.path.dirname(__file__), "..", "..", "traces")
 
 
 def make(events) -> model.Model:
-    """events: (t, thread, state, prio[, cpu]) in time order."""
+    """events: (t, thread, state, prio[, cpu[, policy]]) in time order."""
     tr = Trace(path="synthetic", cycles_per_sec=1e6, cpu_num=1, t0=0)
     for e in events:
         t, key, state, prio = e[:4]
         cpu = e[4] if len(e) > 4 else 0
-        tr.thread_events.append(ThreadEvent(t, cpu, key[0], key[1], state, prio, 1))
+        pol = e[5] if len(e) > 5 else FIFO
+        tr.thread_events.append(ThreadEvent(t, cpu, key[0], key[1], state, prio, pol))
     tr.process_names = {1: "procnto-smp-instr", APP: "app"}
     tr.thread_names = dict(NAMES)
     tr.n_raw = len(events)
@@ -139,6 +144,72 @@ class Findings(unittest.TestCase):
         self.assertEqual(fs[0].detail["via"], ["REPLY", "REPLY"])
         d = report.describe(m, report.group(fs)[0])
         self.assertIn("_NTO_CHF_FIXED_PRIORITY", d["why"])
+
+
+class HeldOut(unittest.TestCase):
+    """Rules added after the held-out scenarios (workloads/heldout.c) found mistakes."""
+
+    @staticmethod
+    def sharing(policy):
+        # L and M have the same priority; M has the CPU for 4000 us while L is ready
+        return make([(0, IDLE, RUN, 0), (10, L, RUN, 20, 0, policy), (20, L, READY, 20, 0, policy),
+                     (20, M, RUN, 20, 0, policy), (4020, M, READY, 20, 0, policy),
+                     (4020, L, RUN, 20, 0, policy), (5000, L, NANOSLEEP, 20, 0, policy),
+                     (5000, M, RUN, 20, 0, policy), (5100, M, NANOSLEEP, 20, 0, policy),
+                     (5100, IDLE, RUN, 0)])
+
+    def test_fifo_thread_holding_the_cpu_is_starvation(self):
+        fs = analyse.find_same_prio(self.sharing(FIFO), analyse.Options())
+        self.assertEqual([(f.victim, f.detail["culprits"]) for f in fs], [(L, {M: 4000})])
+
+    def test_round_robin_sharing_is_not_starvation(self):
+        m = self.sharing(RR)
+        self.assertEqual(analyse.find_same_prio(m, analyse.Options()), [])
+        pieces = analyse.explain(m, L, 20, 4020)
+        analyse.classify(m, pieces, 20)
+        self.assertEqual(analyse.totals(pieces), {"round_robin": 4000})
+
+    def test_waker_that_keeps_the_cpu_is_not_forgiven(self):
+        # H waits for L. L waits for something M releases at 300, but M (priority 20,
+        # below H) then keeps the CPU for 1000 us more while L is ready. That is an
+        # inversion, not "M finishing its kernel call".
+        ev = [(0, IDLE, RUN, 0), (5, L, RUN, 10),
+              (100, L, READY, 10), (100, H, RUN, 30),
+              (110, H, SEM, 30), (110, L, RUN, 10),
+              (150, L, SEM, 10), (150, M, RUN, 20),
+              (300, L, READY, 10),
+              (1300, M, NANOSLEEP, 20), (1300, L, RUN, 10),
+              (1350, H, READY, 30), (1351, L, READY, 10), (1351, H, RUN, 30),
+              (1400, H, NANOSLEEP, 30), (1400, L, RUN, 10),
+              (1500, L, NANOSLEEP, 10), (1500, IDLE, RUN, 0)]
+        fs = analyse.find_inversions(make(ev), analyse.Options())
+        self.assertEqual([(f.victim, f.detail["holder"], f.detail["culprits"]) for f in fs],
+                         [(H, L, {M: 1000})])
+
+    def test_wait_ended_by_timeout_has_no_waker(self):
+        # H's semaphore wait times out: procnto's clock thread makes it ready.
+        # H was not waiting FOR the clock thread, so there is no chain to follow.
+        ev = [(0, IDLE, RUN, 0), (5, CLOCK, RECEIVE, 255), (10, H, RUN, 30),
+              (20, H, SEM, 30), (20, L, RUN, 10),
+              (8000, L, READY, 10), (8000, CLOCK, RUN, 255),
+              (8001, H, READY, 30),
+              (8002, CLOCK, RECEIVE, 255), (8002, H, RUN, 30),
+              (8100, H, NANOSLEEP, 30), (8100, L, RUN, 10)]
+        m = make(ev)
+        sem = [iv for iv in m.threads[H].intervals if iv.state == SEM][0]
+        self.assertIsNone(sem.waker)
+        pieces = analyse.explain(m, H, sem.start, sem.end)
+        analyse.classify(m, pieces, 30)
+        self.assertEqual(analyse.totals(pieces), {"blocked": 7981})
+
+    def test_every_big_culprit_is_named(self):
+        # two rounds of the same inversion; M preempts L in the first, M2 in the second
+        again = [(t + 2000, M2 if k == M else k, s, p) for t, k, s, p in SEM_INVERSION[1:]]
+        m = make(SEM_INVERSION + again)
+        d = report.describe(m, report.group(analyse.find_inversions(m, analyse.Options()))[0])
+        self.assertEqual((d["count"], d["culprit"], d["also"]), (2, "app/M", ["app/M2"]))
+        self.assertEqual([o["main_culprit_us"] for o in d["occurrences"]], [1000, 1000])
+        self.assertEqual([o["other_culprits"] for o in d["occurrences"]], [{}, {}])
 
 
 @unittest.skipUnless(glob.glob(os.path.join(TRACES, "*.jsonl.gz")), "no captured traces")

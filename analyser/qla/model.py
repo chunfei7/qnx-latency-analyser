@@ -16,6 +16,10 @@ Two extra facts are recorded while replaying:
   instant is the waker: the thread that posted the semaphore, unlocked the
   mutex, or replied to the message. Knowing the waker is what lets us follow
   a blocking chain, even for semaphores, which have no owner.
+
+  One exception: a wait with a timeout (sem_timedwait, ...) that runs out is
+  ended by procnto's per-CPU clock thread. The victim was not waiting for
+  the clock thread to do anything, so such an interval gets no waker.
 """
 from __future__ import annotations
 
@@ -44,6 +48,7 @@ class Interval:
     prio: int | None
     cpu: int
     waker: tuple[int, int] | None = None   # who ended this interval (blocked states)
+    policy: int | None = None              # scheduling policy (1 FIFO, 2 round-robin, ...)
 
     @property
     def state_name(self) -> str:
@@ -91,6 +96,7 @@ class CpuSpan:
     end: int
     key: tuple[int, int]
     prio: int | None
+    policy: int | None = None
 
 
 @dataclass
@@ -124,10 +130,15 @@ class Model:
         return key[0] == PROCNTO_PID and self.trace.tname(key).startswith("idle")
 
 
+def is_clock(trace: Trace, key) -> bool:
+    """procnto's per-CPU clock thread, which ends waits that time out."""
+    return key[0] == PROCNTO_PID and trace.tname(key).startswith("clock_cpu")
+
+
 def build(trace: Trace) -> Model:
     threads: dict[tuple[int, int], Timeline] = {}
     cpus: dict[int, list[CpuSpan]] = {}
-    on_cpu: dict[int, tuple[tuple[int, int], int | None, int]] = {}  # cpu -> (key, prio, since)
+    on_cpu: dict[int, tuple] = {}  # cpu -> (key, prio, since, policy)
     t_end = trace.thread_events[-1].t if trace.thread_events else trace.t0
 
     for ev in trace.thread_events:
@@ -137,6 +148,7 @@ def build(trace: Trace) -> Model:
             tl = threads[key] = Timeline(key)
         prev = tl.intervals[-1] if tl.intervals else None
         prio = ev.prio if ev.prio is not None else (prev.prio if prev else None)
+        policy = ev.policy if ev.policy is not None else (prev.policy if prev else None)
 
         if prev is not None:
             if prev.state == ev.state and prev.prio == prio and prev.cpu == ev.cpu:
@@ -144,20 +156,20 @@ def build(trace: Trace) -> Model:
             prev.end = ev.t
             if prev.state in DEPENDENCY_STATES and ev.state != prev.state:
                 running = on_cpu.get(ev.cpu)
-                if running and running[0] != key:
+                if running and running[0] != key and not is_clock(trace, running[0]):
                     prev.waker = running[0]
-        tl.intervals.append(Interval(ev.t, None, ev.state, prio, ev.cpu))
+        tl.intervals.append(Interval(ev.t, None, ev.state, prio, ev.cpu, policy=policy))
 
         if ev.state == RUNNING:
             cur = on_cpu.get(ev.cpu)
             if cur is not None:
-                cpus.setdefault(ev.cpu, []).append(CpuSpan(cur[2], ev.t, cur[0], cur[1]))
-            on_cpu[ev.cpu] = (key, prio, ev.t)
+                cpus.setdefault(ev.cpu, []).append(CpuSpan(cur[2], ev.t, cur[0], cur[1], cur[3]))
+            on_cpu[ev.cpu] = (key, prio, ev.t, policy)
         elif ev.state != READY and prev is not None and prev.state == RUNNING:
             pass  # the CPU's next RUNNING event will close its span
 
-    for cpu, (key, prio, since) in on_cpu.items():
-        cpus.setdefault(cpu, []).append(CpuSpan(since, t_end, key, prio))
+    for cpu, (key, prio, since, policy) in on_cpu.items():
+        cpus.setdefault(cpu, []).append(CpuSpan(since, t_end, key, prio, policy))
     for tl in threads.values():
         tl.finish(t_end)
     return Model(trace, threads, cpus, t_end)

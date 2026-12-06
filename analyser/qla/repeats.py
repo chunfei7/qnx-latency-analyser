@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from .evaluate import grade
+from .evaluate import grade, who
 
 
 def main(argv=None) -> int:
@@ -48,7 +48,7 @@ def main(argv=None) -> int:
                 real_lines.append("- %s, %s: %s, %d time(s) - %s"
                                   % (os.path.basename(d), spec["workload"], c["title"], c["count"], c["what"]))
         if not spec["expect"]:
-            lines.append("| %s | none (control) | %d/%d | - | - | - | %d | %d |"
+            lines.append("| %s | none (healthy) | %d/%d | - | - | - | %d | %d |"
                          % (spec["workload"], passed, len(res), real, fp))
             continue
         for i, exp in enumerate(spec["expect"]):
@@ -58,7 +58,7 @@ def main(argv=None) -> int:
             errs = [e for e in errs if e is not None]
             share = [v for row in rows for v in row.get("inversion_us", [])]
             lines.append("| %s | %s by %s | %d/%d | %s | %s | %s | %d | %d |" % (
-                spec["workload"], exp["kind"].replace("_", " "), exp.get("culprit") or "itself",
+                spec["workload"], exp["kind"].replace("_", " "), who(exp),
                 passed, len(res), found, "%.0f" % max(errs) if errs else "-",
                 "%d-%d" % (min(share), max(share)) if share else "-", real, fp))
     lines += ["", "## Real but not planted (confirmed by the program's own stopwatch)", ""]
