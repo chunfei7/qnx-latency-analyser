@@ -1,7 +1,7 @@
 # Why was my thread late?
 
 **A tool for QNX 8.0. It reads a recording of what the operating system did
-and tells you, in one sentence, what made a task late, who caused it, and
+and tells you, in one sentence, what made a thread late, who caused it, and
 how to fix it. It also finds the delays that have not happened yet, and
 proves them.**
 
@@ -9,27 +9,23 @@ proves them.**
 
 > **Demo video:** the link will be added here before submission.
 
-QNX is an operating system for machines that must react on time: cars,
-robots, medical devices. On such a machine a task that finishes late is a
-bug, even when its answer is right. (QNX calls a task a **thread**, and so
-does this page.)
+On a real-time system a thread that finishes late is a bug, even when its
+answer is right. QNX can record every step the system takes, but a few
+seconds of recording is tens of thousands of lines. Finding the lines that
+explain one delay takes an expert and a lot of patience. This tool does that
+search for you.
 
-QNX can record every step the system takes, but a few seconds of recording
-is tens of thousands of lines. Finding the lines that explain one delay
-takes an expert and a lot of patience. This tool does that search for you.
-
-Every special word on this page is explained in
-[Words used on this page](#words-used-on-this-page).
+New to QNX? Every special word on this page is explained in
+[docs/WORDS.md](docs/WORDS.md).
 
 ## What you get
 
 The examples below come from a small demo: the computer of a toy drone with
-three threads. Each has a **priority**, a number that says how important it
-is. When two threads want the processor, the higher number goes first.
+three threads.
 
 | Thread | Priority | Its work |
 |---|---|---|
-| `motor_control` | 30, the most important | keeps the drone level. Each round must finish within 10 ms (10 thousandths of a second). That limit is its **deadline**. |
+| `motor_control` | 30, the most important | keeps the drone level. Each round must finish within 10 ms. That limit is its **deadline**. |
 | `video_encoder` | 20 | packs the camera pictures |
 | `flight_recorder` | 10, the least important | saves the flight log |
 
@@ -205,27 +201,6 @@ More recordings to try:
 | `traces/lossy/w1_sem_inversion_k1.jsonl.gz` | a recording that lost data: see how the tool says "cannot tell" |
 | `traces/h2_condvar_fixed.jsonl.gz` | a program we had listed as fixed, where the tool still finds a near miss |
 
-## Words used on this page
-
-| Word | What it means |
-|---|---|
-| QNX | An operating system for machines that must react on time, such as cars, robots and medical devices. |
-| Thread | One task inside a program. A system runs many of them at once. |
-| Priority | A number that says how important a thread is. When two threads want the processor, QNX gives it to the one with the higher number. |
-| CPU | The processor. A thread is either running on one or waiting for one. |
-| ms | Millisecond: one thousandth of a second. A microsecond is a thousand times shorter. |
-| Lock | A way for threads to take turns with shared data. One thread holds the lock, the others wait. A **mutex** and a **semaphore** are two kinds of lock. |
-| Priority inversion | An important thread is stuck waiting behind a less important one. |
-| Priority inheritance | The cure for priority inversion. While an important thread waits for a lock, the thread that holds the lock borrows its priority, so no thread in between can push in. QNX does this for a mutex. It cannot do it for a semaphore, because a semaphore does not record who holds it. |
-| Deadline | The time by which a piece of work must be finished. |
-| Job | One round of a thread's repeating work, from the moment it is due to start (its release) until it is done. |
-| Root cause | The thing that started a delay, as opposed to what only followed from it. |
-| Near miss | A wait that was on time in this recording, with nothing to stop it from getting longer. |
-| Kernel | The core of the operating system. It decides which thread runs. |
-| Trace, or `.kev` file | A recording of everything the kernel did, made with QNX's `tracelogger`. Recording needs the *instrumented* kernel, the version of the QNX kernel that can make recordings. |
-| Event | One line of a recording: one step the kernel took. |
-| Emulator, or virtual machine | A program that plays the part of another computer. Here the emulator QEMU plays the computer that QNX runs on. |
-
 ## What it finds
 
 | Problem | In plain words |
@@ -372,7 +347,7 @@ with QNX's compiler `qcc`.
 | `traces/` | The recordings (`.kev`) and their decoded text (`.jsonl.gz`). `traces/demo/` is the drone, `traces/lucky/` has runs in which a bug did not fire, `traces/provoked/` has the same runs with the near miss made to happen, `traces/lossy/` has recordings that lost data. |
 | `expected/` | What was planted in each program. The grading uses it. |
 | `scripts/` | Build and start the QNX virtual machine, record programs, provoke near misses. |
-| `docs/` | The explainer and one scorecard for each check in the table above. |
+| `docs/` | The explainer, the word list, and one scorecard for each check in the table above. |
 
 ## Rebuild everything yourself
 
