@@ -62,6 +62,8 @@ Think of a train you see leaving at 10:00. You had already missed it at
 9:53, when you were still too far away. The tool finds that earlier moment
 for every late job and says what was going on right then.
 
+![The page for one late job. The red line marks the moment it was already lost, 3.3 ms before the dashed deadline line](docs/img/lost.png)
+
 ### 3. The delay that has not happened yet
 
 `demo_drone_lucky` is the same program with the same bug. The only change:
@@ -90,6 +92,8 @@ NEAR MISS [1] - NOT LATE IN THIS RECORDING, BUT NOT PROTECTED
 (The three blocks above are shortened. The commands below print them in
 full.)
 
+![The quiet run of the drone: the unprotected work is striped, and the video task's work is 38 ms later](docs/img/nearmiss.png)
+
 A warning is only worth something if it comes true. So we made it happen on
 QNX, with the command the tool printed:
 
@@ -99,7 +103,7 @@ QNX, with the command the tool printed:
 | The wait, when `video_encoder` itself lands in it | 19.6 ms | 18.8 to 19.4 ms, in the original buggy program |
 | The 10 ms deadline | missed | missed in 30 of 30 jobs |
 
-![The quiet run of the drone: the unprotected work is striped, and the video task's work is 38 ms later](docs/img/nearmiss.png)
+![The same program with the near miss made to happen: the helper thread "busy" is in the way, and the wait is now red](docs/img/provoked.png)
 
 This is how the bug on the Mars Pathfinder lander went in 1997. A priority
 inversion kept restarting the lander on Mars. One or two such restarts had
@@ -110,13 +114,14 @@ been seen in testing before launch, and nobody could repeat them.
 `qla --risk` puts everything it found into one table and gives each row three
 scores from 1 to 3. This is the table for the quiet run above:
 
-| | Status | Weakness | Who suffers | Triggered by | How bad | How often | How hidden | Score | Fix |
-|---|---|---|---|---|---|---|---|---|---|
-| 🟥 | waiting to happen | Unprotected wait through a semaphore | `demo_drone_lucky/motor_control` | demo_drone_lucky/video_encoder, or any thread with priority 11 to 29 | **3** would wait about 19.6 ms where 3.7 ms is needed, and miss its 10.0 ms deadline | **2** open 3.7% of the time (5 times, 3.7 ms each) | **3** did not show: this recording passes a test | **18** | Protect the shared data with a pthread mutex (priority inheritance is the QNX default). |
+![The risk table of the quiet run: one red row with a score of 18](docs/img/risk.png)
 
 Score = how bad x how often x how hidden. Red is 12 or more, amber is 6 to
 11, yellow is below 6. A weakness that hides scores higher than one any test
 would catch, because the hidden one is the one that gets shipped.
+
+`qla --risk-md risk.md` writes the same table as a file you can paste into
+a report.
 
 **This table is a starting point for an engineer. It is not a safety
 analysis and it certifies nothing.** It only knows what one recording shows.
@@ -133,24 +138,29 @@ analysis and it certifies nothing.** It only knows what one recording shows.
 
 ## Try it in 30 seconds
 
-You do not need QNX for this, only Python 3.9 or newer. Nothing else gets
-installed. The example recordings are in this repository.
+You do not need QNX for this. You need Python 3.9 or newer and nothing
+else. No packages are downloaded, and the example recordings are in this
+repository. Tested on Linux and on Windows.
 
 ```sh
 git clone https://github.com/chunfei7/qnx-latency-analyser
-cd qnx-latency-analyser
-pip install .
+cd qnx-latency-analyser/analyser
 
-qla traces/demo/demo_drone.jsonl.gz                          # 1 and 2 above: what was late, and when it was lost
-qla-timeline traces/demo/demo_drone.jsonl.gz -o drone.html   # the picture at the top: open drone.html in a browser
-qla traces/demo/demo_drone_fixed.jsonl.gz                    # the drone with the fix: nothing to report
-qla traces/lucky/demo_drone_lucky.jsonl.gz --risk            # 3 and 4 above: the near miss and the risk table
-qla traces/provoked/demo_drone_lucky.jsonl.gz                # the near miss, made to happen
+python3 -m qla ../traces/demo/demo_drone.jsonl.gz                          # 1 and 2 above: what was late, and when it was lost
+python3 -m qla.timeline ../traces/demo/demo_drone.jsonl.gz -o drone.html   # the pictures above: open drone.html in a browser
+python3 -m qla ../traces/demo/demo_drone_fixed.jsonl.gz                    # the drone with the fix: nothing to report
+python3 -m qla ../traces/lucky/demo_drone_lucky.jsonl.gz --risk            # 3 and 4 above: the near miss and the risk table
+python3 -m qla ../traces/provoked/demo_drone_lucky.jsonl.gz                # the near miss, made to happen
 ```
 
-If you would rather not install anything: `cd analyser`, then use
-`python3 -m qla` in place of `qla` and `python3 -m qla.timeline` in place of
-`qla-timeline`.
+On Windows, type `python` in place of `python3`.
+
+`drone.html` is one file that works without the internet. Click a red bar,
+or a time in the list on the left, to see why that delay happened.
+
+The rest of this page writes `qla` for short. To get that command, run
+`pip install .` in the top folder. It also gives you `qla-timeline`. Without
+it, `python3 -m qla` in the `analyser` folder does the same.
 
 More recordings to try:
 
@@ -350,5 +360,19 @@ python3 -m qla.timeline ../traces/*.jsonl.gz --expected ../expected --site site/
 MIT, see [LICENSE](LICENSE). Built for the QNX Global Hackathon (Developer
 Tooling and Host Tools).
 
-The numbers on this page describe our small demo programs running in an
-emulator. They say nothing about how fast QNX is.
+## About the numbers on this page
+
+Every time on this page is the time of one of our own small demo programs.
+Each of them has a timing bug that we put there on purpose, and it ran in an
+emulator (QEMU) on a laptop. None of these numbers measures QNX itself. They
+are not a benchmark of QNX and must not be used to compare QNX with any
+other system.
+
+QNX SDP 8.0 is used here under its free non-commercial licence. That licence
+does not allow anyone to publish the results of a performance evaluation of
+the QNX software without written approval from BlackBerry. This project does
+not contain one. If you use this tool on your own system, the same rule
+applies to what you publish.
+
+No QNX software is in this repository. To rebuild the programs you need
+your own copy of QNX SDP 8.0, which is free for non-commercial use.
