@@ -7,7 +7,7 @@ proves them.**
 
 ![The timeline for the drone demo: the wait of motor_control, with the part that should not be there in red](docs/img/timeline.png)
 
-> **Demo video:** the link will be added here before submission.
+> **Demo video:** [watch it on YouTube](https://youtu.be/Yk5ojWXXmV8) (2 and a half minutes).
 
 On a real-time system a thread that finishes late is a bug, even when its
 answer is right. QNX can record every step the system takes, but a few
