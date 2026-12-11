@@ -9,17 +9,29 @@ proves them.**
 
 > **Demo video:** the link will be added here before submission.
 
-On a real-time system (a car, a robot, a medical device) a task that finishes
-late is a bug, even when its answer is right. QNX can record every step the
-system takes, but a few seconds of recording is tens of thousands of lines.
-Finding the lines that explain one delay takes an expert and a lot of
-patience. This tool does that search for you.
+QNX is an operating system for machines that must react on time: cars,
+robots, medical devices. On such a machine a task that finishes late is a
+bug, even when its answer is right. (QNX calls a task a **thread**, and so
+does this page.)
+
+QNX can record every step the system takes, but a few seconds of recording
+is tens of thousands of lines. Finding the lines that explain one delay
+takes an expert and a lot of patience. This tool does that search for you.
+
+Every special word on this page is explained in
+[Words used on this page](#words-used-on-this-page).
 
 ## What you get
 
 The examples below come from a small demo: the computer of a toy drone with
-three tasks. `motor_control` is the most important one. Each round it must
-finish within 10 ms.
+three threads. Each has a **priority**, a number that says how important it
+is. When two threads want the processor, the higher number goes first.
+
+| Thread | Priority | Its work |
+|---|---|---|
+| `motor_control` | 30, the most important | keeps the drone level. Each round must finish within 10 ms (10 thousandths of a second). That limit is its **deadline**. |
+| `video_encoder` | 20 | packs the camera pictures |
+| `flight_recorder` | 10, the least important | saves the flight log |
 
 ### 1. Why it was late, in a sentence
 
@@ -37,11 +49,17 @@ finish within 10 ms.
              time (worst 4.1 ms) instead of 19.1 ms (worst 19.4 ms).
 ```
 
-In plain words: the motor task needed something the flight recorder was
-holding. The flight recorder could not finish, because the video task kept
-taking the processor away from it. So the most important task was stuck
+In plain words: the motor thread needed something the flight recorder was
+holding. (That something is a semaphore, one kind of lock.) The flight
+recorder could not finish, because the video thread kept taking the
+processor (the CPU) away from it. So the most important thread was stuck
 behind the least important one. This kind of bug is called **priority
 inversion**.
+
+The fix is another kind of lock, a mutex. With a mutex, QNX lets the flight
+recorder borrow the priority of the motor thread until it is done, so the
+video thread can no longer push in. That borrowing is called **priority
+inheritance**.
 
 The "What-if" number is a prediction, and we checked it. We applied each fix
 for real and ran the program again: 644 of 655 predictions were within 1 ms
@@ -58,6 +76,9 @@ of what the fixed program measured.
              was holding up work the job was waiting for.
 ```
 
+A **job** is one round of the thread's work. Its release is the moment
+that round is due to start.
+
 Think of a train you see leaving at 10:00. You had already missed it at
 9:53, when you were still too far away. The tool finds that earlier moment
 for every late job and says what was going on right then.
@@ -67,7 +88,7 @@ for every late job and says what was going on right then.
 ### 3. The delay that has not happened yet
 
 `demo_drone_lucky` is the same program with the same bug. The only change:
-the video task happens to do its work 40 ms later, when nobody is waiting.
+the video thread happens to do its work 40 ms later, when nobody is waiting.
 Nothing is late. A test of this run passes. The tool still says:
 
 ```
@@ -89,10 +110,16 @@ NEAR MISS [1] - NOT LATE IN THIS RECORDING, BUT NOT PROTECTED
               motor_control waits about 8.7 ms, and misses its 10.0 ms deadline.
 ```
 
+In plain words: the motor thread still waits for the flight recorder, and
+nothing protects that wait. It went well only because the video thread was
+busy at another moment. The tool calls this a **near miss**. The last line
+is a command that makes it go wrong on purpose: it starts a helper thread
+that is busy for 5 ms, exactly during the wait.
+
 (The three blocks above are shortened. The commands below print them in
 full.)
 
-![The quiet run of the drone: the unprotected work is striped, and the video task's work is 38 ms later](docs/img/nearmiss.png)
+![The quiet run of the drone: the unprotected work is striped, and the work of the video thread is 38 ms later](docs/img/nearmiss.png)
 
 A warning is only worth something if it comes true. So we made it happen on
 QNX, with the command the tool printed:
@@ -105,28 +132,32 @@ QNX, with the command the tool printed:
 
 ![The same program with the near miss made to happen: the helper thread "busy" is in the way, and the wait is now red](docs/img/provoked.png)
 
-This is how the bug on the Mars Pathfinder lander went in 1997. A priority
-inversion kept restarting the lander on Mars. One or two such restarts had
-been seen in testing before launch, and nobody could repeat them.
+The Mars Pathfinder lander had this kind of bug in 1997. A priority
+inversion kept restarting its computer on Mars. One or two such restarts had
+been seen in testing before launch, and nobody could make them happen again.
 
 ### 4. One table for every weakness
 
-`qla --risk` puts everything it found into one table and gives each row three
-scores from 1 to 3. This is the table for the quiet run above:
+The `--risk` option puts everything the tool found into one table and gives
+each row three scores from 1 to 3. This is the table for the quiet run above:
 
 ![The risk table of the quiet run: one red row with a score of 18](docs/img/risk.png)
 
 Score = how bad x how often x how hidden. Red is 12 or more, amber is 6 to
 11, yellow is below 6. A weakness that hides scores higher than one any test
-would catch, because the hidden one is the one that gets shipped.
+would catch, because the hidden one is the one nobody fixes before the
+product goes out.
 
-`qla --risk-md risk.md` writes the same table as a file you can paste into
-a report.
+The `--risk-md risk.md` option writes the same table as a file you can paste
+into a report.
 
 **This table is a starting point for an engineer. It is not a safety
 analysis and it certifies nothing.** It only knows what one recording shows.
 
 ### What makes it different from a trace viewer
+
+A trace viewer draws the recording and leaves the thinking to you. This tool
+differs in four ways:
 
 1. **It answers in a sentence**, one for every single delay.
 2. **It proves its answers.** The gain of each fix was measured on the fixed
@@ -153,7 +184,8 @@ python3 -m qla ../traces/lucky/demo_drone_lucky.jsonl.gz --risk            # 3 a
 python3 -m qla ../traces/provoked/demo_drone_lucky.jsonl.gz                # the near miss, made to happen
 ```
 
-On Windows, type `python` in place of `python3`.
+On Windows, type `python` in place of `python3`. If you do not have `git`,
+use the green **Code** button at the top of this page, then **Download ZIP**.
 
 `drone.html` is one file that works without the internet. Click a red bar,
 or a time in the list on the left, to see why that delay happened.
@@ -166,9 +198,9 @@ More recordings to try:
 
 | Recording | What is in it |
 |---|---|
-| `traces/w2_msg_chain.jsonl.gz` | the same kind of bug, passed along through messages between two servers |
-| `traces/w3_same_prio_hog.jsonl.gz` | two equally important tasks, and one never gives the processor back |
-| `traces/w4_deadline_miss.jsonl.gz` | a task that is late through its own work, where no one else is to blame |
+| `traces/w2_msg_chain.jsonl.gz` | the same kind of bug, passed along through messages between programs |
+| `traces/w3_same_prio_hog.jsonl.gz` | two equally important threads, and one never gives the processor back |
+| `traces/w4_deadline_miss.jsonl.gz` | a thread that is late through its own work, where no one else is to blame |
 | `traces/w5_control.jsonl.gz` | a healthy program: nothing is reported |
 | `traces/lossy/w1_sem_inversion_k1.jsonl.gz` | a recording that lost data: see how the tool says "cannot tell" |
 | `traces/h2_condvar_fixed.jsonl.gz` | a program we had listed as fixed, where the tool still finds a near miss |
@@ -177,22 +209,28 @@ More recordings to try:
 
 | Word | What it means |
 |---|---|
+| QNX | An operating system for machines that must react on time, such as cars, robots and medical devices. |
 | Thread | One task inside a program. A system runs many of them at once. |
 | Priority | A number that says how important a thread is. When two threads want the processor, QNX gives it to the one with the higher number. |
 | CPU | The processor. A thread is either running on one or waiting for one. |
+| ms | Millisecond: one thousandth of a second. A microsecond is a thousand times shorter. |
 | Lock | A way for threads to take turns with shared data. One thread holds the lock, the others wait. A **mutex** and a **semaphore** are two kinds of lock. |
 | Priority inversion | An important thread is stuck waiting behind a less important one. |
+| Priority inheritance | The cure for priority inversion. While an important thread waits for a lock, the thread that holds the lock borrows its priority, so no thread in between can push in. QNX does this for a mutex. It cannot do it for a semaphore, because a semaphore does not record who holds it. |
 | Deadline | The time by which a piece of work must be finished. |
-| Job | One round of a thread's repeating work, from the moment it is due to start until it is done. |
+| Job | One round of a thread's repeating work, from the moment it is due to start (its release) until it is done. |
+| Root cause | The thing that started a delay, as opposed to what only followed from it. |
 | Near miss | A wait that was on time in this recording, with nothing to stop it from getting longer. |
 | Kernel | The core of the operating system. It decides which thread runs. |
-| Trace, or `.kev` file | A recording of everything the kernel did, made with QNX's `tracelogger`. |
+| Trace, or `.kev` file | A recording of everything the kernel did, made with QNX's `tracelogger`. Recording needs the *instrumented* kernel, the version of the QNX kernel that can make recordings. |
+| Event | One line of a recording: one step the kernel took. |
+| Emulator, or virtual machine | A program that plays the part of another computer. Here the emulator QEMU plays the computer that QNX runs on. |
 
 ## What it finds
 
 | Problem | In plain words |
 |---|---|
-| Priority inversion | An important thread waits for a less important thread, which cannot finish because a third thread keeps the processor. Found through a mutex, a semaphore, a condition variable, a message queue or QNX messages, also across several programs. |
+| Priority inversion | An important thread waits for a less important thread, which cannot finish because a third thread keeps the processor. Found through the common ways in which threads wait for each other on QNX: a mutex, a semaphore, a condition variable, a message queue or QNX messages. Also found across several programs. |
 | Starved by an equal thread | Two threads are equally important and one never gives the processor back. |
 | Missed deadline, with the reason | A piece of work finished late. The tool says whether one of the two problems above caused it, or whether the work itself simply takes too long. It also says at which moment the deadline was lost. |
 | Near miss | An important thread waits for a less important one, and nothing lends that thread the waiter's priority. It went well in the recording. The tool says which threads could make it go wrong and how long the wait would be. |
@@ -255,7 +293,9 @@ RISK   Near miss: demo_drone_lucky/motor_control waits for flight_recorder with 
 PASS: no latency problem found, but 1 near miss (see RISK above; --strict makes this a failure)
 ```
 
-The exit code lets a build script stop when a timing bug appears:
+Every command ends with a number that other programs can read, its exit
+code. A build script (the script that builds and tests your software) can
+use it to stop when a timing bug appears:
 
 | Exit code | Meaning |
 |---|---|
@@ -278,7 +318,7 @@ looks at one program only.
 | What if the recording is incomplete? | 1,234 recordings damaged on purpose ([lost data](docs/LOSS.md)) | 0 wrong answers and 693 times "cannot tell". With that check switched off: 95 wrong answers. |
 | Is the recording read correctly? | Compared with QNX's own `traceprinter` ([cross-check](docs/CROSSCHECK.md)) | All 313,058 thread events identical. |
 | Is "who woke whom" worked out correctly? | Compared with kernel events the analyser never reads ([wake-ups](docs/WAKERS.md)) | 1,247 of 1,247 confirmed. |
-| Does each rule work on its own? | 51 unit tests on tiny hand-made recordings (`analyser/tests`) | All pass. |
+| Does each rule work on its own? | 51 small tests, each on a tiny hand-made recording (`analyser/tests`) | All pass. |
 
 ## What it does not do
 
@@ -288,8 +328,8 @@ looks at one program only.
   processor.** To QNX that is correct behaviour. Whether the programmer
   meant it cannot be read from a recording. The tool reports it only when
   the program marks its own deadlines (see `workloads/common.h`).
-* **It needs a "wide" recording** (`tracelogger -w`) from QNX's instrumented
-  kernel.
+* **It needs a "wide" recording**, the kind that keeps every detail
+  (`tracelogger -w`), from QNX's instrumented kernel.
 * **The "with the fix" number and the near-miss number are estimates.** They
   add or remove the time in question and keep the rest as it happened.
 * **A near miss is only found in a wait that is in the recording.** A lock
@@ -304,9 +344,13 @@ The complete list is in [explainer, section 10](docs/EXPLAINER.md).
 
 ## Built on QNX
 
-Everything was built and recorded with **QNX SDP 8.0**. The target is QNX 8.0
-for x86_64, running in QEMU. The image is built with `mkqnximage` and the C
-code is compiled with `qcc`.
+This section is for readers who know QNX and want to see where it is used.
+
+Everything was built and recorded with **QNX SDP 8.0**, the kit for writing
+QNX software. The programs run on QNX 8.0 for ordinary PC processors
+(x86_64), inside the emulator QEMU. The QNX system image, the file the
+emulator starts from, is built with `mkqnximage`. The C code is compiled
+with QNX's compiler `qcc`.
 
 | File | The QNX part it uses |
 |---|---|
@@ -322,7 +366,7 @@ code is compiled with `qcc`.
 
 | Folder | What it is |
 |---|---|
-| `analyser/qla/` | The analyser. Python 3, standard library only. |
+| `analyser/qla/` | The analyser. Python 3, with nothing else to install. |
 | `kevdump/` | Runs on QNX: turns a `.kev` recording into lines of text. |
 | `workloads/` | Small C programs for QNX. Each has one known timing bug, or is the fixed or healthy version of one. `demo_drone.c` is the demo above. `qla_provoke.c` makes a near miss happen. |
 | `traces/` | The recordings (`.kev`) and their decoded text (`.jsonl.gz`). `traces/demo/` is the drone, `traces/lucky/` has runs in which a bug did not fire, `traces/provoked/` has the same runs with the near miss made to happen, `traces/lossy/` has recordings that lost data. |
@@ -365,8 +409,8 @@ Tooling and Host Tools).
 Every time on this page is the time of one of our own small demo programs.
 Each of them has a timing bug that we put there on purpose, and it ran in an
 emulator (QEMU) on a laptop. None of these numbers measures QNX itself. They
-are not a benchmark of QNX and must not be used to compare QNX with any
-other system.
+are not a benchmark (a speed test) of QNX and must not be used to compare
+QNX with any other system.
 
 QNX SDP 8.0 is used here under its free non-commercial licence. That licence
 does not allow anyone to publish the results of a performance evaluation of
